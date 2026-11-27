@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#include "ns3/ampdu-subframe-header.h"
 #include "ns3/applications-module.h"
 #include "ns3/core-module.h"
 #include "ns3/internet-module.h"
@@ -21,12 +22,17 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 using namespace ns3;
 namespace {
 constexpr uint32_t kGrid = 768;
 constexpr double kPi = 3.14159265358979323846;
-struct Result { std::string method, channel, timing; std::array<uint64_t,2> bytes{}, attempts{}, failures{}; std::array<double,2> sinr{}, modelPer{}, desired{}, iui{}; double airtime{}; double power{}; };
+// Per-user counts refer to HE payload decodes of QoS data addressed to that
+// station. sinr (in dB), modelPer, desired, iui and rxPowerW are sums during the
+// run and means over the same PPDUs after Run() returns. The SINR is averaged in
+// dB because a single SU PPDU at the start of an MU run would dominate a linear mean.
+struct Result { std::string method, channel, timing; std::array<uint64_t,2> bytes{}, attempts{}, failures{}, drops{}; std::array<double,2> sinr{}, modelPer{}, desired{}, iui{}, rxPowerW{}; double airtime{}; double power{}; };
 enum class Method { SU, FIXED, ZF, RZF };
 std::string Name(Method m) { return m == Method::SU ? "su-round-robin-mrt" : m == Method::FIXED ? "mu-fixed" : m == Method::ZF ? "mu-zf" : "mu-rzf"; }
 MultiUserChannelSnapshot Snapshot(Time t, bool correlated, double rotationHz) {
@@ -44,35 +50,55 @@ DlMuMimoRuntimeConfiguration Runtime(Method method,double alpha,bool aged) {
 SionnaMimoConfiguration Configuration(Method method,uint8_t mcs,double beta,double alpha,bool aged) {
   SionnaMimoConfiguration c; c.effectiveSinrModel=SionnaMimoEffectiveSinrModel::EESM; c.mode=SionnaMimoMode::MU_MIMO; c.txArray.numColumns=2; c.numTxAntennas=2; c.rxArray.numColumns=1; c.numRxAntennas=1; c.maxNss=1; c.receiverNoiseFigureDb=7; c.eesmBetaLinear.emplace(mcs,beta); c.dlMu=Runtime(method,alpha,aged); return c;
 }
+// Adapter result and PHY arrival of the latest AP PPDU at one station. The AP
+// never sends two PPDUs at once, so the latest values belong to the PPDU whose
+// payload outcome follows.
+struct PendingPpdu
+{
+    bool model{false};
+    bool power{false};
+    double sinr{0.0};
+    double per{0.0};
+    double desired{0.0};
+    double iui{0.0};
+    double rxPowerW{0.0};
+};
+
 class TraceCollector
 {
   public:
-    explicit TraceCollector(Result* result)
-        : m_result(result)
+    TraceCollector(Result* result, uint32_t apNodeId, uint32_t firstStaNodeId)
+        : m_result(result),
+          m_apNodeId(apNodeId),
+          m_firstStaNodeId(firstStaNodeId)
     {
     }
 
-    void OnMu(uint64_t, uint32_t userId, uint32_t, uint32_t, HeDlMuMimoUserResult result)
+    void OnMu(uint64_t, uint32_t, uint32_t txNodeId, uint32_t rxNodeId, HeDlMuMimoUserResult result)
     {
-        const auto index = userId - 1;
-        ++m_result->attempts.at(index);
-        m_result->sinr.at(index) = result.GetEffectiveSinrLinear();
-        m_result->modelPer.at(index) = result.GetPacketErrorRate();
-        const auto& numerical = result.GetMimoResult();
-        m_result->desired.at(index) = numerical.GetDesiredSignalPower(0, 0);
-        m_result->iui.at(index) = numerical.GetInterUserInterferencePower(0, 0);
-    }
-
-    void OnSu(uint64_t, uint32_t, uint32_t receiverNodeId, double sinr, double per, uint32_t)
-    {
-        if (m_result->method != "su-round-robin-mrt" || receiverNodeId < 1 || receiverNodeId > 2)
+        if (auto* pending = Find(txNodeId, rxNodeId))
         {
-            return;
+            const auto& numerical = result.GetMimoResult();
+            pending->model = true;
+            pending->sinr = result.GetEffectiveSinrLinear();
+            pending->per = result.GetPacketErrorRate();
+            pending->desired = numerical.GetDesiredSignalPower(0, 0);
+            pending->iui = numerical.GetInterUserInterferencePower(0, 0);
         }
-        const auto index = receiverNodeId - 1;
-        ++m_result->attempts.at(index);
-        m_result->sinr.at(index) = sinr;
-        m_result->modelPer.at(index) = per;
+    }
+
+    // Fires for every receiver, including stations that overhear an SU PPDU.
+    // For HE MU payloads it fires just before OnMu with the same SINR and PER.
+    void OnSu(uint64_t, uint32_t txNodeId, uint32_t rxNodeId, double sinr, double per, uint32_t)
+    {
+        if (auto* pending = Find(txNodeId, rxNodeId))
+        {
+            pending->model = true;
+            pending->sinr = sinr;
+            pending->per = per;
+            pending->desired = 0.0;
+            pending->iui = 0.0;
+        }
     }
 
     void OnTx(WifiConstPsduMap psdus, WifiTxVector tx, double powerW)
@@ -86,36 +112,134 @@ class TraceCollector
         }
     }
 
+    PendingPpdu& At(uint32_t userIndex)
+    {
+        return m_pending.at(userIndex);
+    }
+
+    uint32_t GetApNodeId() const
+    {
+        return m_apNodeId;
+    }
+
   private:
+    PendingPpdu* Find(uint32_t txNodeId, uint32_t rxNodeId)
+    {
+        if (txNodeId != m_apNodeId || rxNodeId < m_firstStaNodeId ||
+            rxNodeId >= m_firstStaNodeId + m_pending.size())
+        {
+            return nullptr;
+        }
+        return &m_pending.at(rxNodeId - m_firstStaNodeId);
+    }
+
     Result* m_result;
+    uint32_t m_apNodeId;
+    uint32_t m_firstStaNodeId;
+    std::array<PendingPpdu, 2> m_pending{};
 };
+
+// True for a QoS data MPDU addressed to the station. RxOk and RxError carry the
+// PSDU, which HE sends as an S-MPDU with an A-MPDU subframe header in front.
+bool
+IsAddressedQosData(Ptr<const Packet> packet, Mac48Address station)
+{
+    if (!packet)
+    {
+        return false;
+    }
+    auto copy = packet->Copy();
+    AmpduSubframeHeader subframe;
+    if (copy->GetSize() >= subframe.GetSerializedSize())
+    {
+        copy->PeekHeader(subframe);
+        if (subframe.IsSignatureValid() &&
+            subframe.GetLength() + subframe.GetSerializedSize() <= copy->GetSize())
+        {
+            copy->RemoveHeader(subframe);
+        }
+    }
+    WifiMacHeader header;
+    return copy->PeekHeader(header) != 0 && header.IsQosData() && header.GetAddr1() == station;
+}
+
 class ReceiverTraceCollector
 {
   public:
-    ReceiverTraceCollector(Result* result, uint32_t userIndex)
+    ReceiverTraceCollector(Result* result,
+                           TraceCollector* traces,
+                           uint32_t userIndex,
+                           Mac48Address station)
         : m_result(result),
-          m_userIndex(userIndex)
+          m_traces(traces),
+          m_userIndex(userIndex),
+          m_station(station)
     {
     }
 
+    void OnArrival(bool wifi, uint32_t senderNodeId, double rxPowerDbm, Time)
+    {
+        if (wifi && senderNodeId == m_traces->GetApNodeId())
+        {
+            auto& pending = m_traces->At(m_userIndex);
+            pending.power = true;
+            pending.rxPowerW = DbmToW(rxPowerDbm);
+        }
+    }
+
+    void OnRxOk(Ptr<const Packet> packet, double, WifiMode, WifiPreamble)
+    {
+        OnPayloadEnd(packet, false);
+    }
+
+    void OnRxError(Ptr<const Packet> packet, double)
+    {
+        OnPayloadEnd(packet, true);
+    }
+
+    // Preamble, header and busy drops; the model PER does not cover them.
     void OnDrop(Ptr<const Packet> packet, WifiPhyRxfailureReason)
     {
-        WifiMacHeader header;
-        if (packet && packet->PeekHeader(header) != 0 && header.IsQosData())
+        if (IsAddressedQosData(packet, m_station))
         {
-            ++m_result->failures.at(m_userIndex);
+            ++m_result->drops.at(m_userIndex);
         }
     }
 
   private:
+    void OnPayloadEnd(Ptr<const Packet> packet, bool failed)
+    {
+        auto& pending = m_traces->At(m_userIndex);
+        if (IsAddressedQosData(packet, m_station))
+        {
+            NS_ABORT_MSG_IF(!pending.model || !pending.power,
+                            "Payload outcome without adapter result and PHY arrival");
+            const auto index = m_userIndex;
+            ++m_result->attempts.at(index);
+            m_result->failures.at(index) += failed ? 1 : 0;
+            m_result->sinr.at(index) += 10.0 * std::log10(std::max(pending.sinr, 1e-30));
+            m_result->modelPer.at(index) += pending.per;
+            m_result->desired.at(index) += pending.desired;
+            m_result->iui.at(index) += pending.iui;
+            m_result->rxPowerW.at(index) += pending.rxPowerW;
+        }
+        pending = PendingPpdu{};
+    }
+
     Result* m_result;
+    TraceCollector* m_traces;
     uint32_t m_userIndex;
+    Mac48Address m_station;
 };
 
 Result Run(Method method,bool correlated,bool aged,uint8_t mcs,double beta,double alpha,double rotationHz) {
   RngSeedManager::SetSeed(7); RngSeedManager::SetRun(1); Result r{Name(method),correlated?"correlated":"orthogonal",aged?"aged":"current"};
   NodeContainer nodes; nodes.Create(3); NodeContainer ap(nodes.Get(0)), stas; stas.Add(nodes.Get(1)); stas.Add(nodes.Get(2)); MobilityHelper mobility; mobility.SetMobilityModel("ns3::ConstantPositionMobilityModel"); mobility.Install(nodes); for(uint32_t i=0;i<3;++i) nodes.Get(i)->GetObject<MobilityModel>()->SetPosition(Vector(i+1.0,0,0));
-  auto channel=CreateObject<MultiModelSpectrumChannel>(); auto loss=CreateObject<ConstantSpectrumPropagationLossModel>(); loss->SetLossDb(60); channel->AddSpectrumPropagationLossModel(loss); channel->SetPropagationDelayModel(CreateObject<ConstantSpeedPropagationDelayModel>()); auto model=CreateObject<SionnaSpectrumPropagationLossModel>(); const auto initialSnapshot = Snapshot(Seconds(0), correlated, rotationHz); model->SetFixedChannelMatrix(initialSnapshot.users.front().channel, 60.0); model->SetPrecodingMatrix(MimoPrecodingMatrix::MaximumRatioTransmission(initialSnapshot.users.front().channel)); channel->AddSpectrumPropagationLossModel(model);
+  auto channel=CreateObject<MultiModelSpectrumChannel>(); // ns-3.40 evaluates chained spectrum models on the original PSD and keeps the
+  // last result, so a second spectrum model would discard the adapter's PSD
+  // (model document, section 6.8). The 60 dB path loss is therefore scalar and
+  // applied by the channel before the adapter.
+  auto loss=CreateObject<MatrixPropagationLossModel>(); loss->SetDefaultLoss(60); channel->AddPropagationLossModel(loss); channel->SetPropagationDelayModel(CreateObject<ConstantSpeedPropagationDelayModel>()); auto model=CreateObject<SionnaSpectrumPropagationLossModel>(); const auto initialSnapshot = Snapshot(Seconds(0), correlated, rotationHz); model->SetFixedChannelMatrix(initialSnapshot.users.front().channel, 60.0); model->SetPrecodingMatrix(MimoPrecodingMatrix::MaximumRatioTransmission(initialSnapshot.users.front().channel)); channel->AddSpectrumPropagationLossModel(model);
   const auto configuration=Configuration(method,mcs,beta,alpha,aged); SionnaHelper sionna("","inproc://ns3sionna-mumimo"); SpectrumWifiPhyHelper apPhy,staPhy; SionnaMimoHelper(configuration).ApplyForHeMcs(mcs,sionna,apPhy,staPhy,model); model->SetPrecodingMatrix(MimoPrecodingMatrix::MaximumRatioTransmission(initialSnapshot.users.front().channel));
   auto phy=[&channel](SpectrumWifiPhyHelper& p) { p.SetChannel(channel); p.SetErrorRateModel("ns3::TableBasedErrorRateModel"); p.Set("ChannelSettings",StringValue("{36, 20, BAND_5GHZ, 0}")); p.Set("TxPowerStart",DoubleValue(0)); p.Set("TxPowerEnd",DoubleValue(0)); }; phy(apPhy); phy(staPhy);
   WifiHelper wifi; wifi.SetStandard(WIFI_STANDARD_80211ax); wifi.ConfigHeOptions("GuardInterval",TimeValue(NanoSeconds(800))); wifi.SetRemoteStationManager("ns3::ConstantRateWifiManager","DataMode",StringValue("HeMcs"+std::to_string(mcs)),"ControlMode",StringValue("OfdmRate24Mbps")); WifiMacHelper mac; Ssid ssid("ns3-wifi-mumimo"); mac.SetType("ns3::StaWifiMac","Ssid",SsidValue(ssid),"ActiveProbing",BooleanValue(false)); auto staDevices=wifi.Install(staPhy,mac,stas); mac.SetType("ns3::ApWifiMac","Ssid",SsidValue(ssid)); auto apDevices=wifi.Install(apPhy,mac,ap);
@@ -127,11 +251,44 @@ Result Run(Method method,bool correlated,bool aged,uint8_t mcs,double beta,doubl
   DynamicCast<WifiNetDevice>(apDevices.Get(0))->GetMac()->SetAttribute("BE_MaxAmsduSize", UintegerValue(0));
   DynamicCast<WifiNetDevice>(apDevices.Get(0))->GetMac()->SetAttribute("BE_MaxAmpduSize", UintegerValue(0));
   DynamicCast<WifiNetDevice>(apDevices.Get(0))->GetMac()->SetAttribute("BE_BlockAckThreshold", UintegerValue(1));
-  SionnaMimoHelper helper(configuration); const auto provider=[correlated,rotationHz](Time t){return Snapshot(t,correlated,rotationHz);}; helper.InstallDownlink(DynamicCast<WifiNetDevice>(apDevices.Get(0)),{{1,DynamicCast<WifiNetDevice>(staDevices.Get(0))},{2,DynamicCast<WifiNetDevice>(staDevices.Get(1))}},model,provider,method==Method::SU?SionnaMimoDownlinkScheduling::SU_ROUND_ROBIN:SionnaMimoDownlinkScheduling::MU); TraceCollector traces(&r); ReceiverTraceCollector sta1Drops(&r, 0); ReceiverTraceCollector sta2Drops(&r, 1); model->TraceConnectWithoutContext("DlMuMimoRx",MakeCallback(&TraceCollector::OnMu,&traces)); model->TraceConnectWithoutContext("MimoRx",MakeCallback(&TraceCollector::OnSu,&traces)); DynamicCast<WifiNetDevice>(apDevices.Get(0))->GetPhy()->TraceConnectWithoutContext("PhyTxPsduBegin",MakeCallback(&TraceCollector::OnTx,&traces)); DynamicCast<WifiNetDevice>(staDevices.Get(0))->GetPhy()->TraceConnectWithoutContext("PhyRxDrop",MakeCallback(&ReceiverTraceCollector::OnDrop,&sta1Drops)); DynamicCast<WifiNetDevice>(staDevices.Get(1))->GetPhy()->TraceConnectWithoutContext("PhyRxDrop",MakeCallback(&ReceiverTraceCollector::OnDrop,&sta2Drops));
+  SionnaMimoHelper helper(configuration); const auto provider=[correlated,rotationHz](Time t){return Snapshot(t,correlated,rotationHz);}; helper.InstallDownlink(DynamicCast<WifiNetDevice>(apDevices.Get(0)),{{1,DynamicCast<WifiNetDevice>(staDevices.Get(0))},{2,DynamicCast<WifiNetDevice>(staDevices.Get(1))}},model,provider,method==Method::SU?SionnaMimoDownlinkScheduling::SU_ROUND_ROBIN:SionnaMimoDownlinkScheduling::MU); TraceCollector traces(&r, ap.Get(0)->GetId(), stas.Get(0)->GetId()); model->TraceConnectWithoutContext("DlMuMimoRx",MakeCallback(&TraceCollector::OnMu,&traces)); model->TraceConnectWithoutContext("MimoRx",MakeCallback(&TraceCollector::OnSu,&traces)); DynamicCast<WifiNetDevice>(apDevices.Get(0))->GetPhy()->TraceConnectWithoutContext("PhyTxPsduBegin",MakeCallback(&TraceCollector::OnTx,&traces));
+  std::vector<ReceiverTraceCollector> receivers;
+  receivers.reserve(2);
+  for (uint32_t i = 0; i < 2; ++i) { receivers.emplace_back(&r, &traces, i, Mac48Address::ConvertFrom(staDevices.Get(i)->GetAddress())); }
+  for (uint32_t i = 0; i < 2; ++i) {
+    auto staPhyObject = DynamicCast<WifiNetDevice>(staDevices.Get(i))->GetPhy();
+    staPhyObject->TraceConnectWithoutContext("SignalArrival", MakeCallback(&ReceiverTraceCollector::OnArrival, &receivers.at(i)));
+    staPhyObject->TraceConnectWithoutContext("PhyRxDrop", MakeCallback(&ReceiverTraceCollector::OnDrop, &receivers.at(i)));
+    staPhyObject->GetState()->TraceConnectWithoutContext("RxOk", MakeCallback(&ReceiverTraceCollector::OnRxOk, &receivers.at(i)));
+    staPhyObject->GetState()->TraceConnectWithoutContext("RxError", MakeCallback(&ReceiverTraceCollector::OnRxError, &receivers.at(i)));
+  }
   InternetStackHelper internet; internet.Install(nodes); Ipv4AddressHelper addresses; addresses.SetBase("10.1.0.0","255.255.255.0"); addresses.Assign(apDevices); auto staIf=addresses.Assign(staDevices); auto apIpv4=ap.Get(0)->GetObject<Ipv4L3Protocol>(); const int32_t apInterface=apIpv4->GetInterfaceForDevice(apDevices.Get(0)); if(apInterface<0) { throw std::runtime_error("AP Wi-Fi device has no IPv4 interface"); } auto arpCache=apIpv4->GetInterface(apInterface)->GetArpCache(); for(uint32_t i=0;i<2;++i) { auto entry=arpCache->Add(staIf.GetAddress(i)); entry->SetMacAddress(staDevices.Get(i)->GetAddress()); entry->MarkPermanent(); } ApplicationContainer sinks,sources; for(uint32_t i=0;i<2;++i) { PacketSinkHelper sink("ns3::UdpSocketFactory",InetSocketAddress(Ipv4Address::GetAny(),9000+i)); sinks.Add(sink.Install(stas.Get(i))); OnOffHelper source("ns3::UdpSocketFactory",InetSocketAddress(staIf.GetAddress(i),9000+i)); source.SetAttribute("DataRate",DataRateValue(DataRate("200Mbps"))); source.SetAttribute("PacketSize",UintegerValue(1200)); source.SetAttribute("OnTime",StringValue("ns3::ConstantRandomVariable[Constant=1]")); source.SetAttribute("OffTime",StringValue("ns3::ConstantRandomVariable[Constant=0]")); sources.Add(source.Install(ap.Get(0))); }
-  sinks.Start(Seconds(0)); sources.Start(Seconds(0.5)); sources.Stop(Seconds(1.5)); Simulator::Stop(Seconds(1.6)); Simulator::Run(); for(uint32_t i=0;i<2;++i) r.bytes.at(i)=DynamicCast<PacketSink>(sinks.Get(i))->GetTotalRx(); Simulator::Destroy(); return r;
+  sinks.Start(Seconds(0)); sources.Start(Seconds(0.5)); sources.Stop(Seconds(1.5)); Simulator::Stop(Seconds(1.6)); Simulator::Run(); for(uint32_t i=0;i<2;++i) r.bytes.at(i)=DynamicCast<PacketSink>(sinks.Get(i))->GetTotalRx(); Simulator::Destroy();
+  for (uint32_t i = 0; i < 2; ++i) {
+    const double n = r.attempts.at(i);
+    for (auto* value : {&r.sinr.at(i), &r.modelPer.at(i), &r.desired.at(i), &r.iui.at(i), &r.rxPowerW.at(i)}) { *value = n > 0 ? *value / n : std::numeric_limits<double>::quiet_NaN(); }
+  }
+  return r;
 }
-void Print(const Result& r,uint8_t mcs) { double sum=0,square=0; for(uint32_t i=0;i<2;++i) { double gp=r.bytes.at(i)*8/1e6; sum+=gp; square+=gp*gp; double per=r.attempts.at(i)?double(r.failures.at(i))/r.attempts.at(i):0; std::cout<<"record=user method="<<r.method<<" channel="<<r.channel<<" timing="<<r.timing<<" user="<<i+1<<" delivered_bytes="<<r.bytes.at(i)<<" goodput_Mbps="<<gp<<" attempted="<<r.attempts.at(i)<<" failed="<<r.failures.at(i)<<" empirical_PER="<<per<<" model_PER="<<r.modelPer.at(i)<<" stream_SINR_linear="<<r.sinr.at(i)<<" normalized_desired_power="<<r.desired.at(i)<<" normalized_iui_power="<<r.iui.at(i)<<" mcs="<<unsigned(mcs)<<" ru=242 nss=1"<<std::endl; } const double fairness=square?sum*sum/(2*square):0; const double normalized=r.airtime?sum/r.airtime:0; std::cout<<"record=group method="<<r.method<<" channel="<<r.channel<<" timing="<<r.timing<<" ap_power_W="<<r.power<<" data_airtime_s="<<r.airtime<<" airtime_normalized_goodput_Mbps="<<normalized<<" jain_fairness="<<fairness<<std::endl; }
+// Two-sided 99 % acceptance region [lo, hi] of Binomial(n, p): P(X < lo) <= 0.005
+// and P(X > hi) <= 0.005.
+std::pair<uint64_t, uint64_t> BinomialRegion99(uint64_t n, double p) {
+  if (!(p > 0.0)) { return {0, 0}; }
+  if (!(p < 1.0)) { return {n, n}; }
+  double cdf = 0.0; uint64_t lo = n; uint64_t hi = n; bool haveLo = false;
+  for (uint64_t k = 0; k <= n; ++k) {
+    const double logPmf = std::lgamma(n + 1.0) - std::lgamma(k + 1.0) - std::lgamma(n - k + 1.0) + k * std::log(p) + (n - k) * std::log1p(-p);
+    cdf += std::exp(logPmf);
+    if (!haveLo && cdf > 0.005) { lo = k; haveLo = true; }
+    if (cdf >= 0.995) { hi = k; break; }
+  }
+  return {lo, hi};
+}
+// Time-invariant cases: current CSI with MRT, ZF or RZF. The fixed precoder sees
+// a rotating channel, and aged CSI changes the SINR from PPDU to PPDU.
+bool IsPerChecked(const Result& r) { return r.timing == "current" && r.method != "mu-fixed"; }
+bool PerInside(const Result& r, uint32_t i) { const auto region = BinomialRegion99(r.attempts.at(i), r.modelPer.at(i)); return r.attempts.at(i) > 0 && r.failures.at(i) >= region.first && r.failures.at(i) <= region.second; }
+void Print(const Result& r,uint8_t mcs) { double sum=0,square=0; for(uint32_t i=0;i<2;++i) { double gp=r.bytes.at(i)*8/1e6; sum+=gp; square+=gp*gp; double per=r.attempts.at(i)?double(r.failures.at(i))/r.attempts.at(i):0; const auto region=BinomialRegion99(r.attempts.at(i), r.modelPer.at(i)); std::cout<<"record=user method="<<r.method<<" channel="<<r.channel<<" timing="<<r.timing<<" user="<<i+1<<" delivered_bytes="<<r.bytes.at(i)<<" goodput_Mbps="<<gp<<" attempted="<<r.attempts.at(i)<<" failed="<<r.failures.at(i)<<" dropped="<<r.drops.at(i)<<" empirical_PER="<<per<<" model_PER="<<r.modelPer.at(i)<<" failures_99="<<region.first<<".."<<region.second<<" per_check="<<(IsPerChecked(r)?(PerInside(r,i)?"inside":"outside"):"unchecked")<<" stream_SINR_dB="<<r.sinr.at(i)<<" normalized_desired_power="<<r.desired.at(i)<<" normalized_iui_power="<<r.iui.at(i)<<" rx_power_dBm="<<WToDbm(r.rxPowerW.at(i))<<" mcs="<<unsigned(mcs)<<" ru=242 nss=1"<<std::endl; } const double fairness=square?sum*sum/(2*square):0; const double normalized=r.airtime?sum/r.airtime:0; std::cout<<"record=group method="<<r.method<<" channel="<<r.channel<<" timing="<<r.timing<<" ap_power_W="<<r.power<<" data_airtime_s="<<r.airtime<<" airtime_normalized_goodput_Mbps="<<normalized<<" jain_fairness="<<fairness<<std::endl; }
 struct UlExampleResult
 {
     double sequentialThroughputMbps{0.0};
@@ -349,7 +506,42 @@ int main(int argc, char* argv[])
                        std::abs(ul.farSinr - 0.75) < 1e-10 &&
                        ul.rankLossZfRejected &&
                        std::isfinite(ul.rankLossMmseSinr);
-    std::cout << "validation=" << (valid ? "passed" : "failed")
-              << " dl_methods=4 channels=2 timings=2 ul_methods=3 deterministic_seed=7" << std::endl;
-    return valid ? 0 : 1;
+    // SU MRT with current CSI: SINR = 2 rho with rho = P_tx / (L k T B F),
+    // P_tx = 0 dBm, L = 60 dB, B = 20 MHz, F = 7 dB.
+    const double rho = DbmToW(0.0 - 60.0) / (1.3803e-23 * 290.0 * 20e6 * std::pow(10.0, 0.7));
+    const double expectedSuSinrDb = 10.0 * std::log10(2.0 * rho);
+    bool suSinrValid = true;
+    for (const char* channel : {"orthogonal", "correlated"})
+    {
+        const auto& value = find("su-round-robin-mrt", channel, "current");
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            suSinrValid = suSinrValid && value.attempts[i] > 0 &&
+                          std::abs(value.sinr[i] - expectedSuSinrDb) < 1e-6;
+        }
+    }
+    // Empirical PHY PER inside the 99 % binomial region of the mean model PER.
+    uint32_t perChecked = 0;
+    bool perValid = true;
+    for (const auto& value : results)
+    {
+        if (!IsPerChecked(value))
+        {
+            continue;
+        }
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            ++perChecked;
+            perValid = perValid && PerInside(value, i);
+        }
+    }
+    const bool allValid = valid && suSinrValid && perValid && perChecked == 12;
+    std::cout << "validation=" << (allValid ? "passed" : "failed")
+              << " dl_methods=4 channels=2 timings=2 ul_methods=3 deterministic_seed=7"
+              << " per_checked_users=" << perChecked
+              << " per_check=" << (perValid ? "passed" : "failed")
+              << " su_mrt_SINR_expected_dB=" << expectedSuSinrDb
+              << " su_mrt_SINR=" << (suSinrValid ? "passed" : "failed")
+              << " legacy_checks=" << (valid ? "passed" : "failed") << std::endl;
+    return allValid ? 0 : 1;
 }

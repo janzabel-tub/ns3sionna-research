@@ -1,6 +1,6 @@
 # ns3sionna: MIMO-Abstraktionsmodell für IEEE 802.11ax
 
-Stand: 19. November 2026 · Arbeitszweig `feature/su-mimo-minimal` · Basis
+Stand: 27. November 2026 · Arbeitszweig `feature/su-mimo-minimal` · Basis
 ns-3.40 und ns3sionna c896b858
 
 Dieses Dokument beschreibt den **aktuellen** Modellvertrag: Datenfluss,
@@ -13,7 +13,7 @@ stehen nicht mehr hier, sondern in den folgenden Dokumenten:
 - [Phase-5-Messvertrag](doc/phase5-messvertrag.md): Kalibrier-, Studien-,
   Cache-/IPC- und Reproduzierbarkeitswerkzeuge (der frühere Abschnitt 5.19).
 - [MU-MIMO-Verbesserungsplan](doc/mu-mimo-improvement-plan-2026-11-19.md):
-  geplante Phase 6.
+  Phase 6; Teilphase 6.1 ist abgeschlossen.
 
 ## 1. Ziel, Abgrenzung und aktueller Stand
 
@@ -118,7 +118,7 @@ Small-Scale-Fading und der skalare Wideband-Verlust bestimmt die Referenz-SNR.
 | 4 | MU-MIMO: Snapshot, festes/ZF/RZF-Precoding, HE-DL-MU-PHY, Laufzeit-CSI, Downlink-Scheduler, UL-Kern und HE-TB-Adapter | im dokumentierten Umfang abgeschlossen; UL ohne Trigger-Scheduler |
 | 5 | Kalibrierpilot, Kanal- und Cachestudien, R1–R6 Reproduzierbarkeit und Backends | im dokumentierten Umfang abgeschlossen |
 | nach 5 | allgemeine BER-Abbildung (5.20), reziproker HE-Rückkanal (5.21), adaptive MU-Gruppierung und ideale MU-Raten (5.22), HE-Kanäle bis 160 MHz, UDP-Transport | implementiert |
-| 6 | MU-MIMO-Realismus und faire SU/MU-Vergleiche | geplant, siehe Verbesserungsplan |
+| 6 | MU-MIMO-Realismus und faire SU/MU-Vergleiche | 6.1 abgeschlossen; 6.2–6.9 geplant, siehe Verbesserungsplan |
 
 Abnahmekriterien und Belege je Unterphase stehen im
 [Protokoll](doc/mimo-entwicklung-und-validierung.md).
@@ -2583,14 +2583,21 @@ MCS nötig.
 `SpectrumPropagationLossModel::CalcRxPowerSpectralDensity` dem nächsten Modell
 einer Kette die ursprünglichen Signalparameter und ersetzt das Ergebnis; die
 äquivalente PSD des Adapters ginge dabei verloren. Pfadverlust gehört deshalb
-in ein skalares `PropagationLossModel` (zum Beispiel `SionnaPropagationLossModel`
-oder `FixedRssLossModel`), das ns-3 vor dem Spectrummodell anwendet.
+in ein skalares `PropagationLossModel` (zum Beispiel `SionnaPropagationLossModel`,
+`MatrixPropagationLossModel` oder `FixedRssLossModel`), das ns-3 vor dem
+Spectrummodell anwendet. Der Adapter rechnet mit dem bereits gedämpften
+Empfangsspektrum und dem `widebandLossDb` des Snapshots auf die Sendeleistung
+zurück. Das MU-Beispiel `ns3_wifi_mumimo.cc` verwendet dafür
+`MatrixPropagationLossModel` mit 60 dB Standardverlust. Mit seiner früheren
+Verdrahtung (konstantes Spectrummodell vor dem Adapter) empfing die PHY in allen
+32 Nutzerfällen dieselben −60,02 dBm, unabhängig von Verfahren und Kanal
+(Protokoll 7.20).
 
 ## 7. Validierung
 
 Datierte Läufe, Messwerte und Abnahmebelege stehen im
 [Entwicklungs- und Validierungsprotokoll](doc/mimo-entwicklung-und-validierung.md)
-(Abschnitte 7.1–7.19). Hier steht der dauerhaft gültige Prüfumfang.
+(Abschnitte 7.1–7.20). Hier steht der dauerhaft gültige Prüfumfang.
 
 | Suite oder Prüfung | Inhalt |
 | --- | --- |
@@ -2609,24 +2616,87 @@ Datierte Läufe, Messwerte und Abnahmebelege stehen im
 Die letzten dokumentierten Gesamtläufe stehen in den Protokollabschnitten 7.18
 (9. November 2026, sieben native Suites) und 7.19 (10. November 2026).
 
-**Offener Befund vom 19. November 2026.** Die Referenz
-`test/sionna-example-mumimo.reflog` belegt keine PHY-Wirkung der
-MU-Abstraktion. In mehreren MU-Fällen meldet sie `model_PER=1`, zum Beispiel
-`mu-rzf`/korreliert/aktuell mit 0,7 dB SINR bei MCS 5, aber zugleich
-`failed=0`, vollständige Zustellung und für alle MU-Verfahren, Kanäle und
-CSI-Zeiten denselben Goodput. Nach Codeanalyse ist die Ursache die
-Kanalverdrahtung von `examples/ns3_wifi_mumimo.cc`: Das Beispiel hängt zuerst
-ein `ConstantSpectrumPropagationLossModel` (60 dB) und danach den
-Sionna-Adapter an denselben Kanal. Damit ist der Adapter Kopf der Kette, und
-ns-3.40 verwirft sein Ergebnis (Abschnitt 6.8). Die PHY empfängt nur die
-Sende-PSD minus 60 dB. Das erklärt auch die SU-Diagnose-SNR von etwa 97 dB
-statt der erwarteten 37 dB, weil der Adapter die PSD ohne Pfadverlust sieht.
-Die Goodputs dieses Beispiels zeigen daher nur den Airtime-Gewinn
-gleichzeitiger Übertragung. Nicht betroffen sind nach derselben Analyse die
-PHY-Empfangstests der Suite `sionna`, die SU-Beispiele und die
-Performanzbeispiele, denn sie verwenden genau ein Spectrummodell mit skalarem
-Pfadverlust. Ein bestätigender Lauf und die Korrektur sind Teilphase 6.1 des
-[Verbesserungsplans](doc/mu-mimo-improvement-plan-2026-11-19.md).
+### 7.1 Konsistenzprüfung des MU-Beispiels
+
+`examples/ns3_wifi_mumimo.cc` vergleicht mit `--verify=1` die Paketfehler der
+PHY mit dem Modell des Adapters. Je Fall (Verfahren, Kanal, CSI-Zeit) und
+Nutzer $u$ zählt das Beispiel nur HE-Nutzlastdekodierungen von QoS-Daten, die
+an $u$ adressiert sind:
+
+- $n_u$: Nutzlastenden (`RxOk` plus `RxError` des `WifiPhyStateHelper`),
+- $f_u$: fehlgeschlagene Nutzlasten (`RxError`),
+- $d_u$: Verwerfungen vor der Nutzlast (`PhyRxDrop`, Spalte `dropped`). Sie
+  gehören nicht zur Modell-PER und nicht zur Prüfung.
+
+In ns-3.40 meldet eine fehlgeschlagene Nutzlastdekodierung nur `RxError`
+(`PhyEntity::RxPayloadFailed`, `HePhy::RxPayloadFailed`). `PhyRxDrop` umfasst
+Präambel-, Header- und Belegtfälle. `RxOk` und `RxError` liefern die PSDU; HE
+sendet ein einzelnes MPDU als S-MPDU, deshalb entfernt das Beispiel vor dem
+Lesen des MAC-Headers den A-MPDU-Subframe-Header.
+
+Jedem Nutzlastende wird das Adapterergebnis derselben PPDU zugeordnet
+(`MimoRx` beziehungsweise `DlMuMimoRx`, nur vom AP an diese Station) sowie die
+Empfangsleistung aus `SignalArrival`. Der AP sendet nie zwei PPDUs zugleich,
+deshalb gehört der jeweils letzte Wert zur PPDU des folgenden Nutzlastendes.
+Fehlt einer der beiden Werte, bricht das Beispiel ab. Mitgehörte SU-PPDUs an
+die andere Station gehen nicht ein. Über die $n_u$ PPDUs mit Modell-PER
+$p_{u,i}$, effektiver SINR $\gamma_{u,i}$ und PHY-Empfangsleistung $P_{u,i}$
+berichtet das Beispiel
+
+\[
+  \bar p_u = \frac{1}{n_u}\sum_{i=1}^{n_u} p_{u,i},\qquad
+  \bar\gamma_{u,\mathrm{dB}} = \frac{1}{n_u}\sum_{i=1}^{n_u}
+    10\log_{10}\gamma_{u,i},\qquad
+  \bar P_u = \frac{1}{n_u}\sum_{i=1}^{n_u} P_{u,i}
+\]
+
+als `model_PER`, `stream_SINR_dB` und `rx_power_dBm`; Nutz- und
+Interferenzleistung sind ebenfalls Mittelwerte. Die SINR wird in dB gemittelt,
+weil sonst eine einzelne SU-PPDU zu Beginn eines MU-Laufs den Mittelwert
+bestimmt.
+
+**PER-Prüfung.** Mit der Binomialverteilungsfunktion $F(k; n, p)$ ist der
+zweiseitige 99-%-Annahmebereich
+
+\[
+  k_\mathrm{lo} = \min\{k : F(k; n_u, \bar p_u) > 0{,}005\},\qquad
+  k_\mathrm{hi} = \min\{k : F(k; n_u, \bar p_u) \ge 0{,}995\},
+\]
+
+also $P(X < k_\mathrm{lo}) \le 0{,}005$ und $P(X > k_\mathrm{hi}) \le 0{,}005$.
+Bei $\bar p_u = 0$ ist der Bereich $\{0\}$, bei $\bar p_u = 1$ ist er
+$\{n_u\}$. Gefordert ist $k_\mathrm{lo} \le f_u \le k_\mathrm{hi}$ in allen
+zeitinvarianten Fällen: SU-MRT, ZF und RZF mit aktueller CSI auf dem
+orthogonalen und dem korrelierten Kanal, zusammen 12 Nutzer. Der feste Precoder
+sieht einen rotierenden Kanal, gealterte CSI ändert die SINR von PPDU zu PPDU;
+diese Fälle werden nur berichtet (`per_check=unchecked`). Bei
+unterschiedlichen $p_{u,i}$ ist die Fehlerzahl poisson-binomial verteilt und
+konzentrierter als die Binomialverteilung mit gleichem Mittel. Der Bereich ist
+dort also konservativ.
+
+**SU-MRT-SINR.** Mit aktueller CSI erreicht MRT auf dem Kanal
+$h = [1, e^{j\theta}]$ die SINR $\gamma = \lVert h\rVert^2 \rho = 2\rho$ mit
+
+\[
+  \rho = \frac{P_\mathrm{tx}}{L\,k_\mathrm{B} T B F},\qquad
+  P_\mathrm{tx} = 1\ \mathrm{mW},\ L = 10^{6},\ T = 290\ \mathrm{K},\
+  B = 20\ \mathrm{MHz},\ F = 10^{0{,}7},
+\]
+
+$k_\mathrm{B} = 1{,}3803\cdot 10^{-23}$ J/K wie in ns-3, also
+$10\log_{10}(2\rho) = 36{,}976285$ dB. Die mittlere SINR beider SU-Nutzer muss
+auf beiden Kanälen auf $10^{-6}$ dB übereinstimmen. Die bisherigen
+`--verify`-Bedingungen (Airtime-Gewinn, SINR-Ordnung, Uplink) gelten weiter.
+Die Ausgabezeile `validation=` nennt jede Prüfgruppe einzeln.
+
+Der Befund vom 19. November 2026 (Referenzlog ohne PHY-Wirkung der
+MU-Abstraktion) ist mit Teilphase 6.1 geschlossen. Die Ursache war
+zweifach: Die Kanalverdrahtung verwarf die PSD des Adapters (Abschnitt 6.8),
+und das Beispiel zählte nur `PhyRxDrop`, sah also nie einen
+Nutzlastfehler. Nicht betroffen waren die PHY-Empfangstests der Suite
+`sionna`, die SU-Beispiele und die Performanzbeispiele, denn sie verwenden ein
+Spectrummodell mit skalarem Pfadverlust. Messwerte vor und nach der Korrektur
+stehen im Protokoll, Abschnitt 7.20.
 
 ## 8. Bekannte Grenzen
 
@@ -2693,6 +2763,9 @@ Pfadverlust. Ein bestätigender Lauf und die Korrektur sind Teilphase 6.1 des
   Fehlermodell der Station.
 - Der SU-Fallback des Schedulers verwendet MRT mit perfekter aktueller CSI,
   auch wenn MU gealterte CSI nutzt. Mit gealterter CSI begünstigt das SU.
+- Die geprüften Fälle der PER-Prüfung im MU-Beispiel liegen bei MCS 5 bei
+  einer Modell-PER von nahezu 0 oder 1. Den Zwischenbereich zeigen dort nur die
+  ungeprüften Fälle mit festem Precoder (Abschnitt 7.1).
 
 **Uplink-MU-MIMO**
 
@@ -2726,8 +2799,9 @@ Pfadverlust. Ein bestätigender Lauf und die Korrektur sind Teilphase 6.1 des
 
 Die oben genannten Grenzen mit dem größten Einfluss auf MU-Ergebnisse sind im
 [Verbesserungsplan](doc/mu-mimo-improvement-plan-2026-11-19.md) als Phase 6
-eingeplant: Korrektur des MU-Beispiels und automatische Konsistenzprüfung von
-Modell- und PHY-PER, standardkonformer und vergleichbarer MU-TxVector, gleiche
+eingeplant. Teilphase 6.1, die Korrektur des MU-Beispiels und die automatische
+Konsistenzprüfung von Modell- und PHY-PER, ist abgeschlossen (Abschnitt 7.1).
+Offen sind: standardkonformer und vergleichbarer MU-TxVector, gleiche
 Ratenwahlklasse für SU und MU, Scheduler als ns-3-Objekt mit
 Standardprovider, senderbezogener Adapterzustand, quantisierte MU-Rückmeldung,
 Sounding-Overhead mit gealterter CSI und ein SNR-basierter MMSE-Precoder.
@@ -2761,7 +2835,16 @@ Vom ns-3.40-Verzeichnis:
 
     ./ns3 run "ns3_wifi_mumimo --eesmBetaLinear=2 --rzfAlpha=0.25 --verify=1"
 
-Zu `sionna-example-mumimo` siehe den offenen Befund in Abschnitt 7.
+Die letzte Zeile prüft mit `--verify=1` unter anderem die Konsistenz von
+Modell- und PHY-PER (Abschnitt 7.1).
+
+Das Modul verlangt eine Protobuf-CMake-Konfiguration (`find_package(Protobuf
+CONFIG)`); `libprotobuf-dev` 3.21 von Ubuntu liefert keine. Mit dem
+conda-Paket `libprotobuf` 6.33.5 in `sionna-venv` wird der Cache einmalig
+ergänzt:
+
+    cmake -S . -B cmake-cache -DCMAKE_PREFIX_PATH=$CONDA_PREFIX \
+      -DProtobuf_DIR=$CONDA_PREFIX/lib/cmake/protobuf
 
 Die Sionna-gestützten Performanzbeispiele, ihre Shellrunner, Sweeps und
 Optionen (Gruppierung, Ratenwahl, Rückkanal, Transport) sind in

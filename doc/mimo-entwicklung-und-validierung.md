@@ -17,9 +17,13 @@ Abschnitt 5.19 auf den [Phase-5-Messvertrag](phase5-messvertrag.md).
 - **Unterphase 4.6 und Abschnitt 7.10:** Der Goodputvergleich von
   `ns3_wifi_mumimo` (zum Beispiel 75,23 gegenüber 49,59 Mbit/s je
   Airtime-Sekunde) belegt nur den Airtime-Gewinn gleichzeitiger Übertragung.
-  Die PHY-Wirkung der MU-Abstraktion ist in diesem Beispiel durch die
-  Kanalverdrahtung unwirksam (Modelldokument, Abschnitt 7, Befund vom
-  19. November 2026). Die numerischen Diagnosewerte des Adapters selbst sind
+  Die PHY-Wirkung der MU-Abstraktion war in diesem Beispiel durch die
+  Kanalverdrahtung unwirksam, und Nutzlastfehler wurden nicht gezählt (Befund
+  vom 19. November 2026, bestätigt und korrigiert in Teilphase 6.1,
+  Abschnitt 7.20). Seit der Korrektur bleibt der Airtime-Gewinn nur für ZF und
+  RZF mit aktueller CSI auf dem orthogonalen Kanal erhalten; korrelierter Kanal,
+  gealterte CSI und fester Precoder führen zu hoher PER. Die numerischen
+  Diagnosewerte des Adapters selbst sind
   davon nicht betroffen.
 - **EESM-Betas:** Seit der allgemeinen BER-Abbildung (Modelldokument,
   Abschnitt 5.20) verlangen SU- und MU-Pfade ein Beta nur bei explizit
@@ -1891,3 +1895,86 @@ tatsächliche MU-Gruppen, Rohdaten, Quell-/Binärhashes, Offlineprüfung und
 reproduzierbare Plots. Eigene Server werden nach jedem Lauf und bei Fehlern
 beendet. Ausführbare Befehle und Diagnosegrenzen stehen unter
 `examples/performance-sionna-transport-comparison.md`.
+
+### 7.20 Teilphase 6.1: PHY-Wirkung des MU-Beispiels
+
+Stand 27. November 2026, Basis `9f49ce9`. Umfang und Abnahme stehen im
+[Verbesserungsplan](mu-mimo-improvement-plan-2026-11-19.md), Teilphase 6.1;
+der Prüfvertrag steht im Modelldokument, Abschnitt 7.1. Geändert sind nur
+`examples/ns3_wifi_mumimo.cc` und `test/sionna-example-mumimo.reflog`; ns-3
+und die Bibliothek sind unverändert.
+
+**Bestätigung vor der Korrektur.** Das Beispiel erhielt zuerst die neue
+Zählung (adressierte QoS-Nutzlasten über `RxOk`/`RxError`, PPDU-Zuordnung,
+Mittelwerte, `rx_power_dBm` aus `SignalArrival`) und lief einmal mit der alten
+Verdrahtung (`ConstantSpectrumPropagationLossModel` 60 dB vor dem Adapter).
+Die PHY empfing in allen 32 Nutzerzeilen −60,023807 dBm, also 0 dBm minus
+60 dB minus 0,024 dB Spektralmaske außerhalb des Kanals, unabhängig von
+Verfahren, Kanal und CSI-Zeit. Die mittlere Modell-PER lag zugleich zwischen 0
+und 1, die SU-SINR bei 96,976 dB, und keine Nutzlast schlug fehl. Damit ist
+bestätigt, dass ns-3.40 die PSD des Adapters verwirft (Modelldokument,
+Abschnitt 6.8). Eine zweite Ursache: Das alte Beispiel zählte nur
+`PhyRxDrop`, ns-3.40 meldet Nutzlastfehler aber über `RxError`. Außerdem
+zählte es bei SU auch mitgehörte PPDUs (3145 statt 1573 Versuche) und
+berichtete den letzten Wert, für Nutzer 2 also eine mitgehörte PPDU mit
+`model_PER=1` und SINR 0.
+
+**Korrektur.** Der Pfadverlust ist jetzt ein `MatrixPropagationLossModel`
+mit 60 dB Standardverlust; der Adapter ist das einzige Spectrummodell. Lauf
+`ns3_wifi_mumimo --eesmBetaLinear=2 --rzfAlpha=0.25 --verify=1` (MCS 5,
+Seed 7):
+
+| Verfahren | Kanal | CSI | SINR dB (N1/N2) | Modell-PER (N1/N2) | PHY-PER (N1/N2) | $P_\mathrm{rx}$ N1 dBm | Goodput je Airtime-s Mbit/s |
+|---|---|---|---:|---:|---:|---:|---:|
+| SU-MRT | orth. | aktuell | 36,976 / 36,976 | 0 / 0 | 0 / 0 | −57,01 | 49,59 |
+| fest | orth. | aktuell | 0,72 / 0,70 | 0,875 / 0,876 | 0,874 / 0,876 | −74,79 | 9,09 |
+| ZF | orth. | aktuell | 33,91 / 33,91 | 0 / 0 | 0 / 0 | −60,02 | 75,23 |
+| RZF | orth. | aktuell | 33,91 / 33,91 | 0 / 0 | 0 / 0 | −60,02 | 75,23 |
+| ZF | orth. | gealtert | 9,13 / 9,12 | 0,994 / 0,995 | 0,997 / 0,996 | −79,03 | 0,26 |
+| RZF | orth. | gealtert | 9,13 / 9,11 | 0,994 / 0,994 | 0,992 / 0,995 | −79,03 | 0,47 |
+| SU-MRT | korr. | aktuell | 36,976 / 36,976 | 0 / 0 | 0 / 0 | −57,01 | 49,57 |
+| fest | korr. | aktuell | 0,63 / −0,91 | 0,877 / 0,908 | 0,877 / 0,910 | −74,91 | 7,72 |
+| ZF | korr. | aktuell | 13,91 / 13,90 | 0,9994 / 1 | 0,9994 / 1 | −77,45 | 0,02 |
+| RZF | korr. | aktuell | 0,73 / 0,71 | 0,9994 / 1 | 0,9994 / 1 | −80,65 | 0,02 |
+| ZF | korr. | gealtert | −3,36 / 2,22 | 0,9994 / 1 | 0,9994 / 1 | −80,79 | 0,02 |
+| RZF | korr. | gealtert | −4,65 / 6,53 | 0,9994 / 1 | 0,9994 / 1 | −80,81 | 0,02 |
+
+SU-MRT mit gealterter CSI entspricht der aktuellen CSI, weil der SU-Fallback
+perfekte aktuelle CSI verwendet (Modelldokument, Abschnitt 8). Abnahme:
+
+- Alle 12 geprüften Nutzer liegen im 99-%-Binomialbereich, die 20 ungeprüften
+  ebenfalls, zum Beispiel fest/orthogonal/aktuell Nutzer 1 mit 1524 Fehlern
+  bei einem Bereich von 1490 bis 1561.
+- SU-MRT-SINR 36,976285 dB auf beiden Kanälen für beide Nutzer, gleich
+  $10\log_{10}(2\rho)$ innerhalb $10^{-6}$ dB. Der Plan nannte gerundet 37,0 dB.
+- Die bisherigen Prüfungen bestehen weiter, unter anderem ZF gegenüber SU mit
+  75,23/49,59 = 1,52 ≥ 1,5. Ausgabe: `validation=passed … per_checked_users=12
+  per_check=passed su_mrt_SINR=passed legacy_checks=passed`.
+- RZF auf dem korrelierten Kanal mit aktueller CSI zeigt die vorhergesagten
+  Fehler; die Goodputs unterscheiden sich jetzt dort, wo das Modell es
+  vorhersagt.
+
+In jedem MU-Lauf erhält Nutzer 1 zu Beginn genau eine SU-PPDU (Modell-PER 0),
+daher 0,9994 statt 1. SU/korreliert/aktuell Nutzer 1 hat eine adressierte
+`PhyRxDrop`-Verwerfung; sie gehört nicht zur Modell-PER, ihre Ursache wurde
+nicht untersucht. Die geprüften Fälle liegen bei MCS 5 alle bei einer
+Modell-PER von nahezu 0 oder 1; den Zwischenbereich belegen nur die
+ungeprüften Fälle mit festem Precoder.
+
+**Umgebung und Tests.** Seit `c4233bb` verlangt das Modul eine
+Protobuf-CMake-Konfiguration, die Ubuntus `libprotobuf-dev` 3.21 nicht
+liefert; lokal war seit dem 28. Oktober kein Build möglich. In das lokale
+`sionna-venv` wurden `libprotobuf` 6.33.5 und `libabseil` 20260107.0 aus
+`pkgs/main` installiert, wie auf ai1; `openssl` wurde auf 3.0.19
+zurückgesetzt, nachdem conda es mitaktualisiert hatte. Der CMake-Cache erhielt
+`CMAKE_PREFIX_PATH` und `Protobuf_DIR` auf diese Umgebung (Modelldokument,
+Abschnitt 9). Gebaut und ausgeführt wurde lokal auf ns-3.40 (8 Kerne).
+Vereinbarter Prüfumfang: ein Lauf vor der Korrektur, ein Lauf danach,
+Neuerzeugung der Referenz mit `./test.py -s sionna-example-mumimo
+--update-data` und ein normaler Lauf der Suite; beide bestanden (1 von 1,
+je 163 s), und die Referenz ist zeilengleich mit dem Lauf nach der Korrektur.
+Weitere Suites
+liefen nicht, weil nur das Beispiel und seine Referenz geändert sind. Das PDF
+wurde erstmals mit pandoc und xelatex erzeugt
+(`-f markdown+tex_math_single_backslash`); die bisherigen PDFs waren
+Matplotlib-Renderings ohne Formelsatz.

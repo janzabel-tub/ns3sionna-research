@@ -56,7 +56,7 @@ These follow the workspace `README.md`:
 
 | # | Subphase | Size | Depends on |
 | --- | --- | --- | --- |
-| 6.1 | MU example: make the PHY effect real and check it automatically | S | – |
+| 6.1 | MU example: make the PHY effect real and check it automatically (done 27 Nov 2026) | S | – |
 | 6.2 | Standard-compliant, comparable MU TxVector | S | 6.1 |
 | 6.3 | Scheduler as ns-3 object, shared rate scoring, stock snapshot provider | M | 6.2 |
 | 6.4 | Same rate-selection class for SU and MU | M | 6.3 |
@@ -69,6 +69,10 @@ These follow the workspace `README.md`:
 ---
 
 ### 6.1 MU example: make the PHY effect real and check it automatically
+
+**Status.** Done on 27 November 2026; evidence in protocol section 7.20. The
+cause was confirmed (constant −60.02 dBm at the PHY before the fix). The SU MRT
+target is 36.976285 dB; "37.0 dB" below is rounded.
 
 **Problem.** `examples/ns3_wifi_mumimo.cc` adds a
 `ConstantSpectrumPropagationLossModel` (60 dB) and then the Sionna adapter to
