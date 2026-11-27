@@ -37,6 +37,9 @@
 #include "ns3/wifi-mac.h"
 #include "ns3/wifi-mac-header.h"
 #include "ns3/wifi-mac-helper.h"
+#include "ns3/node-container.h"
+#include "ns3/ssid.h"
+#include "ns3/string.h"
 #include "ns3/wifi-mpdu.h"
 #include "ns3/yans-error-rate-model.h"
 #include "ns3/wifi-net-device.h"
@@ -4877,6 +4880,157 @@ AddCacheState(ns3sionna::Wrapper& reply, Ptr<SionnaMobilityModel> tx,
     }
 }
 
+// Phase 6.3: SionnaMimoHelper::CreateCacheSnapshotProvider over a cache fed by
+// the production REQ/REP path with one in-memory reply for two stations.
+class CacheSnapshotProviderTest : public TestCase
+{
+  public:
+    CacheSnapshotProviderTest()
+        : TestCase("stock cache snapshot provider: users, loss, CFR, identity, freeze, rejection")
+    {
+    }
+
+  private:
+    static constexpr uint32_t kBins = 768; // 20 MHz HE grid including guard bands
+
+    void DoRun() override
+    {
+        auto ap = MakeCacheRadio();
+        auto first = MakeCacheRadio();
+        auto second = MakeCacheRadio();
+        auto apNode = ap->GetObject<Node>();
+        NodeContainer stations(first->GetObject<Node>(), second->GetObject<Node>());
+
+        // A 20 MHz AP device supplies the expected HE grid.
+        auto channel = CreateObject<MultiModelSpectrumChannel>();
+        SpectrumWifiPhyHelper phy;
+        phy.SetChannel(channel);
+        phy.Set("ChannelSettings", StringValue("{36, 20, BAND_5GHZ, 0}"));
+        phy.Set("Antennas", UintegerValue(2));
+        phy.Set("MaxSupportedTxSpatialStreams", UintegerValue(2));
+        phy.Set("MaxSupportedRxSpatialStreams", UintegerValue(2));
+        WifiHelper wifi;
+        wifi.SetStandard(WIFI_STANDARD_80211ax);
+        WifiMacHelper mac;
+        mac.SetType("ns3::ApWifiMac", "Ssid", SsidValue(Ssid("cache-provider")));
+        wifi.Install(phy, mac, apNode);
+
+        auto makeReply = [&](uint32_t bins) {
+            ns3sionna::Wrapper reply;
+            auto* state = reply.mutable_channel_state_response()->add_csi();
+            state->set_start_time(0);
+            state->set_end_time(5000000);
+            state->mutable_tx_node()->set_id(CacheRadioId(ap));
+            for (const auto& [radio, loss, real, imag] :
+                 {std::tuple{first, 60.0, 1.0, 0.0}, std::tuple{second, 63.0, 0.0, 1.0}})
+            {
+                auto* user = state->add_rx_nodes();
+                user->set_id(CacheRadioId(radio));
+                user->set_wb_loss(loss);
+                user->set_delay(1);
+                user->set_num_rx_antennas(1);
+                user->set_num_tx_antennas(2);
+                for (uint32_t k = 0; k < bins; ++k)
+                {
+                    user->add_frequencies(static_cast<int>(k));
+                    for (uint32_t t = 0; t < 2; ++t)
+                    {
+                        user->add_csi_real(real);
+                        user->add_csi_imag(imag);
+                    }
+                }
+            }
+            return reply.SerializeAsString();
+        };
+
+        SionnaMimoConfiguration configuration;
+        configuration.mode = SionnaMimoMode::MU_MIMO;
+        configuration.txArray.numColumns = 2;
+        configuration.numTxAntennas = 2;
+        configuration.numRxAntennas = 1;
+        configuration.maxNss = 1;
+        configuration.rxArray.pattern = SionnaMimoAntennaPattern::DIPOLE;
+        configuration.rxArray.horizontalSpacing = 0.25;
+        DlMuMimoRuntimeConfiguration runtime;
+        runtime.groupingMode = DlMuMimoGroupingMode::FIXED;
+        runtime.requestedUserIds = {1, 2};
+        runtime.precoder = DlMuMimoRuntimePrecoder::ZERO_FORCING;
+        configuration.dlMu = runtime;
+
+        {
+            CachePeer peer({makeReply(kBins)});
+            SionnaHelper helper("cache-provider", peer.endpoint);
+            helper.m_zmq_socket.set(zmq::sockopt::linger, 0);
+            helper.m_zmq_socket.set(zmq::sockopt::rcvtimeo, 3000);
+            auto cache = CreateObject<SionnaPropagationCache>();
+            cache->SetSionnaHelper(helper);
+            cache->SetOptimize(false);
+            auto provider =
+                SionnaMimoHelper(configuration).CreateCacheSnapshotProvider(cache, apNode, stations);
+            const auto snapshot = provider(Simulator::Now());
+            NS_TEST_ASSERT_MSG_EQ(snapshot.users.size(), 2, "one user per station");
+            NS_TEST_ASSERT_MSG_EQ(snapshot.csiTimestamp, Simulator::Now(), "CSI timestamp");
+            const std::array<std::complex<double>, 2> expected{std::complex<double>{1, 0},
+                                                               std::complex<double>{0, 1}};
+            for (uint32_t i = 0; i < 2; ++i)
+            {
+                const auto& user = snapshot.users[i];
+                NS_TEST_ASSERT_MSG_EQ(user.userId, i + 1, "user IDs follow container order");
+                NS_TEST_ASSERT_MSG_EQ(user.txNodeId, apNode->GetId(), "transmitter node");
+                NS_TEST_ASSERT_MSG_EQ(user.rxNodeId, stations.Get(i)->GetId(), "receiver node");
+                const double expectedLoss = i == 0 ? 60.0 : 63.0;
+                NS_TEST_ASSERT_MSG_EQ(user.widebandLossDb, expectedLoss, "wideband loss");
+                NS_TEST_ASSERT_MSG_EQ(user.frequencies.size(), kBins, "frequency grid");
+                NS_TEST_ASSERT_MSG_EQ(user.channel.GetNumSubcarriers(), kBins, "CFR grid");
+                NS_TEST_ASSERT_MSG_EQ(user.channel.GetNumTxAntennas(), 2, "CFR TX ports");
+                const std::complex<double> value = user.channel.Get(kBins - 1, 0, 1);
+                NS_TEST_ASSERT_MSG_EQ(value, expected[i], "CFR value");
+                NS_TEST_ASSERT_MSG_EQ(user.rxArray.pattern, "dipole", "RX pattern from configuration");
+                NS_TEST_ASSERT_MSG_EQ(user.rxArray.horizontalSpacing, 0.25,
+                                      "RX spacing from configuration");
+            }
+            const auto frozen = provider(Simulator::Now());
+            const bool same = frozen.users[1].channel.GetCoefficients() ==
+                              snapshot.users[1].channel.GetCoefficients();
+            NS_TEST_ASSERT_MSG_EQ(same, true, "snapshot at one timestamp is not frozen");
+            bool historyRejected = false;
+            try
+            {
+                provider(Simulator::Now() + NanoSeconds(1));
+            }
+            catch (const std::invalid_argument&)
+            {
+                historyRejected = true;
+            }
+            NS_TEST_ASSERT_MSG_EQ(historyRejected, true, "non-current CSI was accepted");
+            NS_TEST_ASSERT_MSG_EQ(peer.Finish().size(), 1, "one reply serves both stations");
+        }
+        {
+            CachePeer peer({makeReply(4)});
+            SionnaHelper helper("cache-provider-grid", peer.endpoint);
+            helper.m_zmq_socket.set(zmq::sockopt::linger, 0);
+            helper.m_zmq_socket.set(zmq::sockopt::rcvtimeo, 3000);
+            auto cache = CreateObject<SionnaPropagationCache>();
+            cache->SetSionnaHelper(helper);
+            cache->SetOptimize(false);
+            auto provider =
+                SionnaMimoHelper(configuration).CreateCacheSnapshotProvider(cache, apNode, stations);
+            bool gridRejected = false;
+            try
+            {
+                provider(Simulator::Now());
+            }
+            catch (const std::invalid_argument&)
+            {
+                gridRejected = true;
+            }
+            NS_TEST_ASSERT_MSG_EQ(gridRejected, true, "a CFR off the 20 MHz HE grid was accepted");
+            peer.Finish();
+        }
+        Simulator::Destroy();
+    }
+};
+
 class ReciprocalCacheTest : public TestCase
 {
   public:
@@ -5756,6 +5910,7 @@ class SionnaTestSuite : public TestSuite
     {
         AddTestCase(new SionnaRandomStreamsTest, TestCase::QUICK);
         AddTestCase(new DisabledCacheFreshReplyTest, TestCase::QUICK);
+        AddTestCase(new CacheSnapshotProviderTest, TestCase::QUICK);
         AddTestCase(new ReciprocalCacheTest(true), TestCase::QUICK);
         AddTestCase(new ReciprocalCacheTest(false), TestCase::QUICK);
         AddTestCase(new ReciprocalCombiningTest, TestCase::QUICK);

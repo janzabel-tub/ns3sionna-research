@@ -1120,37 +1120,10 @@ RunSimulation(  const std::string environment,
     std::vector<SionnaMimoStationBinding> bindings;
     for (uint32_t i = 0; i < numStas; ++i)
         bindings.push_back({i + 1, DynamicCast<WifiNetDevice>(staDevices.Get(i))});
-    // Reuse the live performance cache, not the deterministic Snapshot() of the
-    // MU example. Freeze one complete snapshot per simulator timestamp so every
-    // selection/installation at that time uses the same channels even uncached.
-    const auto channelBins = getFFTSize(WIFI_STANDARD_80211ax, g_options.channelWidthMhz) *
-                             SionnaHelper::GUARD_MULTIPLIER;
-    auto provider = [propagationCache, wifiApNode, wifiStaNodes, channelBins,
-                     snapshot = std::optional<MultiUserChannelSnapshot>{}](Time now) mutable {
-        Require(now == Simulator::Now(), "live provider supports current CSI only");
-        if (snapshot && snapshot->csiTimestamp == now) return *snapshot;
-        MultiUserChannelSnapshot current{now, MultiUserChannelDirection::DOWNLINK, {}};
-        auto ap = wifiApNode.Get(0)->GetObject<MobilityModel>();
-        for (uint32_t i = 0; i < wifiStaNodes.GetN(); ++i)
-        {
-            auto sta = wifiStaNodes.Get(i)->GetObject<MobilityModel>();
-            auto channel = propagationCache->GetPropagationChannelMatrix(ap, sta);
-            auto frequencies = propagationCache->GetPropagationFreq(ap, sta);
-            Require(channel.GetNumTxAntennas() == g_options.antennaCount &&
-                        channel.GetNumRxAntennas() == 1 &&
-                        channel.GetNumSubcarriers() == channelBins && frequencies.size() == channelBins,
-                    "live channels must match the configured 1xN HE frequency grid");
-            Require(current.users.empty() || frequencies == current.users.front().frequencies,
-                    "MU user frequency grids differ");
-            current.users.push_back({i + 1, wifiApNode.Get(0)->GetId(),
-                wifiStaNodes.Get(i)->GetId(), MultiUserChannelDirection::DOWNLINK, now,
-                {1, 1, g_options.antennaSpacingLambda, g_options.antennaSpacingLambda,
-                 "dipole", "V"}, std::move(frequencies),
-                propagationCache->GetPropagationLoss(ap, sta), std::move(channel)});
-        }
-        snapshot = std::move(current);
-        return *snapshot;
-    };
+    // Stock provider over the live performance cache: one frozen snapshot per
+    // simulator timestamp, current CSI only, grid checked against the AP width.
+    auto provider = SionnaMimoHelper(mimo).CreateCacheSnapshotProvider(
+        propagationCache, wifiApNode.Get(0), wifiStaNodes);
     const auto apDevice = DynamicCast<WifiNetDevice>(apDevices.Get(0));
     if (numStas == 1)
     {

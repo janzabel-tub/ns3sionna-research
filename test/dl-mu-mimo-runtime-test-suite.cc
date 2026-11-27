@@ -4,15 +4,18 @@
 #include "ns3/constant-position-mobility-model.h"
 #include "ns3/dl-mu-mimo-runtime.h"
 #include "ns3/double.h"
+#include "ns3/enum.h"
 #include "ns3/he-configuration.h"
 #include "ns3/mobility-helper.h"
 #include "ns3/multi-model-spectrum-channel.h"
 #include "ns3/node-container.h"
+#include "ns3/object-factory.h"
 #include "ns3/packet.h"
 #include "ns3/propagation-delay-model.h"
 #include "ns3/propagation-loss-model.h"
 #include "ns3/rng-seed-manager.h"
 #include "ns3/simulator.h"
+#include "ns3/sionna-dl-mu-mimo-scheduler.h"
 #include "ns3/sionna-helper.h"
 #include "ns3/sionna-mimo-helper.h"
 #include "ns3/sionna-spectrum-propagation-loss-model.h"
@@ -574,6 +577,14 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
         bool mu{false};
         WifiTxVector tx;
         std::set<std::string> outcomes;
+        uint64_t diagnosticDecisions{0};
+        uint64_t tracedDecisions{0};
+        uint64_t muPpdus{0};
+
+        void OnTracedDecision(const SionnaMimoDownlinkDecision&)
+        {
+            ++tracedDecisions;
+        }
 
         void OnTx(WifiConstPsduMap, WifiTxVector txVector, double)
         {
@@ -587,6 +598,7 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
 
         void OnDecision(const SionnaMimoDownlinkDecision& decision)
         {
+            ++diagnosticDecisions;
             outcomes.insert(decision.outcome);
             if (decision.outcome == "bcc_ru_not_allowed")
             {
@@ -718,7 +730,8 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
         Observation observation;
         auto apDevice = DynamicCast<WifiNetDevice>(apDevices.Get(0));
         const auto provider = [grid, apId, staIds](Time t) { return Snapshot(t, grid, apId, staIds); };
-        SionnaMimoHelper(configuration)
+        auto scheduler = DynamicCast<SionnaDlMuMimoScheduler>(
+            SionnaMimoHelper(configuration)
             .InstallDownlink(apDevice,
                              {{1, DynamicCast<WifiNetDevice>(staDevices.Get(0))},
                               {2, DynamicCast<WifiNetDevice>(staDevices.Get(1))}},
@@ -728,7 +741,10 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
                              [&observation](const SionnaMimoDownlinkDecision& decision) {
                                  observation.OnDecision(decision);
                              },
-                             SionnaMimoDownlinkRateControl::IDEAL_CSI);
+                             SionnaMimoDownlinkRateControl::IDEAL_CSI));
+        NS_ABORT_MSG_IF(!scheduler, "InstallDownlink did not create a SionnaDlMuMimoScheduler");
+        scheduler->TraceConnectWithoutContext(
+            "Decision", MakeCallback(&Observation::OnTracedDecision, &observation));
         apDevice->GetPhy()->TraceConnectWithoutContext(
             "PhyTxPsduBegin", MakeCallback(&Observation::OnTx, &observation));
         Simulator::Schedule(Seconds(0.5), &SendBurst, apDevice,
@@ -736,6 +752,7 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
                             Mac48Address::ConvertFrom(staDevices.Get(1)->GetAddress()));
         Simulator::Stop(Seconds(1.5));
         Simulator::Run();
+        observation.muPpdus = scheduler->GetMuPpduCount();
         Simulator::Destroy();
         return observation;
     }
@@ -749,6 +766,10 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
             NS_TEST_ASSERT_MSG_EQ(ldpc.tx.IsLdpc(), true, "MU TxVector is not LDPC at " << width << " MHz");
             NS_TEST_ASSERT_MSG_EQ(ldpc.tx.GetChannelWidth(), width, "MU TxVector width");
             NS_TEST_ASSERT_MSG_EQ(ldpc.tx.GetGuardInterval(), 800, "MU TxVector guard interval");
+            NS_TEST_ASSERT_MSG_GT(ldpc.muPpdus, 0, "MuPpdus counter did not count the MU PPDU");
+            NS_TEST_ASSERT_MSG_GT(ldpc.tracedDecisions, 0, "Decision trace did not fire");
+            NS_TEST_ASSERT_MSG_EQ(ldpc.tracedDecisions, ldpc.diagnosticDecisions,
+                                  "Decision trace and diagnostic callback disagree");
             for (const auto& [staId, info] : ldpc.tx.GetHeMuUserInfoMap())
             {
                 NS_TEST_ASSERT_MSG_LT_OR_EQ(info.mcs, 11, "LDPC MU MCS above 11");
@@ -775,6 +796,75 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
     }
 };
 
+// Phase 6.3: the scheduler is a registered ns-3 object with attributes,
+// read-only counters and a decision trace.
+class SionnaDlMuMimoSchedulerAttributeTest : public TestCase
+{
+  public:
+    SionnaDlMuMimoSchedulerAttributeTest()
+        : TestCase("Sionna DL MU scheduler TypeId, attributes, counters and trace source")
+    {
+    }
+
+  private:
+    static void IgnoreDecision(const SionnaMimoDownlinkDecision&)
+    {
+    }
+
+    void DoRun() override
+    {
+        TypeId tid;
+        NS_TEST_ASSERT_MSG_EQ(TypeId::LookupByNameFailSafe("ns3::SionnaDlMuMimoScheduler", &tid),
+                              true, "scheduler TypeId is not registered");
+        NS_TEST_ASSERT_MSG_EQ(tid.IsChildOf(MultiUserScheduler::GetTypeId()), true,
+                              "scheduler is not a MultiUserScheduler");
+
+        auto defaults = CreateObject<SionnaDlMuMimoScheduler>();
+        NS_TEST_ASSERT_MSG_EQ(static_cast<int>(defaults->GetScheduling()),
+                              static_cast<int>(SionnaMimoDownlinkScheduling::MU),
+                              "default scheduling is not MU");
+        NS_TEST_ASSERT_MSG_EQ(static_cast<int>(defaults->GetRateControl()),
+                              static_cast<int>(SionnaMimoDownlinkRateControl::STATION_MANAGER),
+                              "default rate control is not STATION_MANAGER");
+
+        ObjectFactory factory;
+        factory.SetTypeId(tid);
+        factory.Set("Scheduling",
+                    EnumValue(static_cast<int>(SionnaMimoDownlinkScheduling::MU_ADAPTIVE)));
+        factory.Set("RateControl",
+                    EnumValue(static_cast<int>(SionnaMimoDownlinkRateControl::IDEAL_CSI)));
+        auto scheduler = factory.Create<SionnaDlMuMimoScheduler>();
+        NS_TEST_ASSERT_MSG_EQ(static_cast<int>(scheduler->GetScheduling()),
+                              static_cast<int>(SionnaMimoDownlinkScheduling::MU_ADAPTIVE),
+                              "Scheduling attribute was not applied");
+        NS_TEST_ASSERT_MSG_EQ(static_cast<int>(scheduler->GetRateControl()),
+                              static_cast<int>(SionnaMimoDownlinkRateControl::IDEAL_CSI),
+                              "RateControl attribute was not applied");
+        EnumValue scheduling;
+        scheduler->GetAttribute("Scheduling", scheduling);
+        NS_TEST_ASSERT_MSG_EQ(scheduling.Get(),
+                              static_cast<int>(SionnaMimoDownlinkScheduling::MU_ADAPTIVE),
+                              "Scheduling attribute read back differs");
+        scheduler->SetAttribute("Scheduling",
+                                EnumValue(static_cast<int>(SionnaMimoDownlinkScheduling::SU_ROUND_ROBIN)));
+        NS_TEST_ASSERT_MSG_EQ(static_cast<int>(scheduler->GetScheduling()),
+                              static_cast<int>(SionnaMimoDownlinkScheduling::SU_ROUND_ROBIN),
+                              "Scheduling attribute was not settable");
+
+        for (const char* name : {"MuPpdus", "RejectedGroups"})
+        {
+            UintegerValue count;
+            scheduler->GetAttribute(name, count);
+            NS_TEST_ASSERT_MSG_EQ(count.Get(), 0, "fresh counter " << name << " is not zero");
+            NS_TEST_ASSERT_MSG_EQ(scheduler->SetAttributeFailSafe(name, UintegerValue(3)), false,
+                                  "read-only counter " << name << " was writable");
+        }
+        NS_TEST_ASSERT_MSG_EQ(
+            scheduler->TraceConnectWithoutContext("Decision", MakeCallback(&IgnoreDecision)),
+            true, "Decision trace source missing");
+    }
+};
+
 class DlMuMimoRuntimeTestSuite : public TestSuite
 {
   public:
@@ -785,6 +875,7 @@ class DlMuMimoRuntimeTestSuite : public TestSuite
         AddTestCase(new DlMuMimoRuntimeRejectionTest, TestCase::QUICK);
         AddTestCase(new DlMuMimoRuntimeFixedTransmissionTest, TestCase::QUICK);
         AddTestCase(new DlMuMimoSchedulerTxVectorTest, TestCase::QUICK);
+        AddTestCase(new SionnaDlMuMimoSchedulerAttributeTest, TestCase::QUICK);
     }
 };
 

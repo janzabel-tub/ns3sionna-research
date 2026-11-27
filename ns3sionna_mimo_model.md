@@ -2022,9 +2022,26 @@ entsteht kein Trigger-Uplink-Scheduler. `legacy24` erhält den früheren
 
 ### 5.22 Downlink-MU-Scheduler: Gruppierung und Ratenwahl
 
-`SionnaMimoHelper::InstallDownlink` aggregiert einen `MultiUserScheduler` an
-die AP-MAC. Er entscheidet bei jedem Kanalzugriff zwischen SU und HE-DL-MU und
-verbindet die Entscheidung mit dem Spectrumadapter. Die Policies lauten:
+`SionnaMimoHelper::InstallDownlink` erzeugt einen `SionnaDlMuMimoScheduler`
+(`model/sionna-dl-mu-mimo-scheduler.{h,cc}`, TypeId
+`ns3::SionnaDlMuMimoScheduler`, abgeleitet von `MultiUserScheduler`) und
+aggregiert ihn an die AP-MAC. Er entscheidet bei jedem Kanalzugriff zwischen SU
+und HE-DL-MU und verbindet die Entscheidung mit dem Spectrumadapter.
+`InstallDownlink` liefert ihn als `Ptr<MultiUserScheduler>`; ein `DynamicCast`
+erreicht die Schnittstelle:
+
+| Name | Art | Bedeutung |
+| --- | --- | --- |
+| `Scheduling` | Attribut (Enum) | `MU`, `MU_ADAPTIVE` oder `SU_ROUND_ROBIN`; Standard `MU` |
+| `RateControl` | Attribut (Enum) | `STATION_MANAGER` oder `IDEAL_CSI`; Standard `STATION_MANAGER` |
+| `MuPpdus` | Attribut, nur lesbar | vorbereitete HE-MU-PPDUs (`GetMuPpduCount()`) |
+| `RejectedGroups` | Attribut, nur lesbar | nach der Kandidatenwahl abgelehnte Gruppen (`GetRejectedGroupCount()`) |
+| `Decision` | Tracequelle | `SionnaMimoDownlinkDecision` je Entscheidung, wie der optionale `diagnostic`-Callback |
+
+`InstallDownlink` setzt Policy und Ratenquelle und prüft ihre Kombination;
+eine spätere Änderung der Attribute umgeht diese Prüfung und ist nur vor
+Simulationsbeginn vorgesehen. Entscheidungen werden nur gesammelt, wenn ein
+Callback oder eine Tracesenke angeschlossen ist. Die Policies lauten:
 
 - `SU_ROUND_ROBIN`: immer SU. Die Reihenfolge bestimmt die native
   ns-3-Warteschlange; eine eigene Round-Robin-Logik existiert nicht.
@@ -2081,7 +2098,10 @@ $\gamma_{\mathrm{eff},u}(m)$. Diese Tabellen werden nur bei exakt
 unverändertem Kanal, Verlust, Frequenzraster, Empfangsgewinn und
 Sendeleistung wiederverwendet.
 
-**Bewertung.** Für eine Gruppe $\mathcal G$ mit MCS-Vektor $\mathbf m$ und
+**Bewertung.** Die Bewertung $S$ und die MCS-Suche sind als freie Funktionen
+`SionnaRateScore` und `SionnaSearchMcs` im Schedulerheader verfügbar, damit
+andere Ratenwahlen dieselbe Zielfunktion verwenden. Für eine Gruppe
+$\mathcal G$ mit MCS-Vektor $\mathbf m$ und
 geplanten PSDU-Größen $L_u$ in Byte lautet die Bewertung
 
 \[
@@ -2573,10 +2593,15 @@ aufgerufen. Die Konfiguration verlangt `mode = MU_MIMO` und eine explizite
 - `provider` ist eine `std::function<MultiUserChannelSnapshot(Time)>` und
   liefert für einen exakten Zeitpunkt den gerichteten Downlink-Snapshot aller
   gebundenen Nutzer (Abschnitt 4.5). Der Scheduler fragt $t_\mathrm{csi}$ und
-  $t_\mathrm{tx}$ ab. Der Provider wird derzeit im Anwendungsprogramm
-  geschrieben; das MU-Performanzbeispiel liest die CFR aus dem
-  `SionnaPropagationCache`, friert sie je Simulatorzeit ein und unterstützt nur
-  $t=t_\mathrm{tx}$.
+  $t_\mathrm{tx}$ ab. `SionnaMimoHelper::CreateCacheSnapshotProvider(cache,
+  apNode, staNodes)` liefert einen Standardprovider über einen
+  `SionnaPropagationCache`: Nutzer-IDs 1 bis N in der Reihenfolge der
+  Stationen, gerichtete CFR und Wideband-Verlust vom AP, eingefroren je
+  Simulatorzeit, nur $t$ gleich der aktuellen Simulatorzeit, Raster- und
+  Antennenprüfung gegen die aktuelle Kanalbreite des AP und die
+  Empfangsarray-Identität aus `rxArray` der Konfiguration. Abweichungen lösen
+  `std::invalid_argument` aus. Das MU-Performanzbeispiel verwendet diesen
+  Provider; synthetische Provider mit CSI-Alterung bleiben Anwendungscode.
 - `scheduling` und `rateControl` sind in Abschnitt 5.22 beschrieben;
   `diagnostic` ist optional.
 
@@ -2621,10 +2646,10 @@ Datierte Läufe, Messwerte und Abnahmebelege stehen im
 
 | Suite oder Prüfung | Inhalt |
 | --- | --- |
-| `sionna` | Datenvertrag, Cache, SU-Adapter, MMSE und Precoding; echte HE-SU- und HE-DL-MU-Empfänge über `MultiModelSpectrumChannel` einschließlich korreliertem Fehlerfall und Mithörer |
+| `sionna` | Datenvertrag, Cache, Standard-Snapshotprovider, SU-Adapter, MMSE und Precoding; echte HE-SU- und HE-DL-MU-Empfänge über `MultiModelSpectrumChannel` einschließlich korreliertem Fehlerfall und Mithörer |
 | `dl-mu-mimo-ru` | DL-MU-Kern: RU-Gruppenleistung, relative Gewichte, Tonauswahl, Invarianz außerhalb der RU |
 | `he-dl-mu-spectrum-ru` | belegte RU-Töne, Präambelraster 312,5/78,125 kHz, Mithörer und fremder AP |
-| `dl-mu-mimo-runtime` | Laufzeit-CSI, feste und korrelationsbasierte Gruppen, ZF/RZF, Negativfälle; Scheduler-TxVector mit LDPC bei 40/80/160 MHz, Ablehnung von BCC auf 484 Tönen, GI 1600/3200 ns mit `IDEAL_CSI` |
+| `dl-mu-mimo-runtime` | Laufzeit-CSI, feste und korrelationsbasierte Gruppen, ZF/RZF, Negativfälle; Scheduler-TxVector mit LDPC bei 40/80/160 MHz, Ablehnung von BCC auf 484 Tönen, GI 1600/3200 ns mit `IDEAL_CSI`; TypeId, Attribute, Zähler und `Decision`-Trace des Schedulers |
 | `ul-mu-mimo`, `he-ul-mu-mimo-phy-adapter` | UL-ZF/MMSE-Kern, HE-TB-/Triggeradapter, fehlende und nicht gleichzeitige Nutzer |
 | `he-effective-sinr-mapping` | BER-Formen, Inverse, AWGN-Parität von 22 MCS-/Codierungspaaren, SU/MU-Anwendung |
 | `sionna-mimo-csi-feedback` | Givens-Feedback, Quantisierung, CSI-Zeitachse |

@@ -11,6 +11,7 @@
 #include "ns3/he-su-mimo-link-abstraction.h"
 #include "ns3/he-calibrated-error-rate-model.h"
 #include "ns3/dl-mu-mimo-runtime.h"
+#include "ns3/sionna-dl-mu-mimo-scheduler.h"
 #include "ns3/mimo-precoding-matrix.h"
 #include "ns3/ptr.h"
 
@@ -29,6 +30,9 @@ class SionnaSpectrumPropagationLossModel;
 class SpectrumWifiPhyHelper;
 class WifiNetDevice;
 class MultiUserScheduler;
+class Node;
+class NodeContainer;
+class SionnaPropagationCache;
 
 /** Operating modes represented by the high-level MIMO API. */
 enum class SionnaMimoMode
@@ -38,54 +42,6 @@ enum class SionnaMimoMode
     SU_BEAMFORMING,
     MU_MIMO
 };
-
-/** Downlink scheduling policy installed by SionnaMimoHelper. */
-enum class SionnaMimoDownlinkScheduling
-{
-    MU,
-    MU_ADAPTIVE,
-    SU_ROUND_ROBIN
-};
-
-/** MU rate source. IDEAL_CSI evaluates the existing channel/error abstraction. */
-enum class SionnaMimoDownlinkRateControl
-{
-    STATION_MANAGER,
-    IDEAL_CSI
-};
-
-/** Stable application user binding for one associated station device. */
-struct SionnaMimoStationBinding
-{
-    uint32_t userId;
-    Ptr<WifiNetDevice> stationDevice;
-};
-
-/** Supplies a deterministic multi-user channel snapshot for an exact time. */
-using SionnaMimoDownlinkSnapshotProvider = std::function<MultiUserChannelSnapshot(Time)>;
-
-/** Read-only eligibility at one scheduler invocation; queue counts include in-flight MPDUs. */
-struct SionnaMimoDownlinkUserStatus
-{
-    uint32_t userId{0}, nodeId{0}, queuedPackets{0}, queuedBytes{0};
-    uint16_t staId{SU_STA_ID};
-    std::string eligibility{"not_checked"};
-};
-
-/** Optional diagnostics for scheduler decisions, not a notification of actual transmission. */
-struct SionnaMimoDownlinkDecision
-{
-    uint64_t id{0};
-    Time time, availableTime;
-    uint16_t allowedWidth{0};
-    uint8_t tid{255};
-    bool initialFrame{false};
-    std::string outcome, detail;
-    std::vector<SionnaMimoDownlinkUserStatus> users;
-};
-
-using SionnaMimoDownlinkDiagnostic =
-    std::function<void(const SionnaMimoDownlinkDecision&)>;
 
 /** Sionna antenna element patterns represented by the high-level API. */
 enum class SionnaMimoAntennaPattern
@@ -317,6 +273,23 @@ class SionnaMimoHelper
                        SpectrumWifiPhyHelper& txPhyHelper,
                        SpectrumWifiPhyHelper& rxPhyHelper,
                        Ptr<SionnaSpectrumPropagationLossModel> spectrumModel) const;
+
+    /**
+     * Stock downlink snapshot provider over a SionnaPropagationCache (model
+     * section 6.8). For time t it returns, for every node in staNodes (user IDs
+     * 1..N in container order), the directed CFR from apNode and its wideband
+     * loss. The snapshot is frozen per simulator timestamp, so every scheduler
+     * query at one time sees the same channels even without caching. Only
+     * t == Simulator::Now() is supported; there is no CSI history. Each channel
+     * must have numRxAntennas x numTxAntennas ports on the HE grid of the AP's
+     * current channel width, and all users must share one frequency grid;
+     * otherwise the provider throws std::invalid_argument. The receive-array
+     * identity is taken from the configuration's rxArray.
+     */
+    SionnaMimoDownlinkSnapshotProvider CreateCacheSnapshotProvider(
+        Ptr<SionnaPropagationCache> cache,
+        Ptr<Node> apNode,
+        const NodeContainer& staNodes) const;
 
     /**
      * Install an AP-owned deterministic HE downlink scheduler after devices

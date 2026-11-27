@@ -7,6 +7,10 @@
 #include "sionna-mimo-helper.h"
 
 #include "sionna-helper.h"
+#include "sionna-utils.h"
+#include "../model/sionna-propagation-cache.h"
+#include "ns3/mobility-model.h"
+#include "ns3/node-container.h"
 #include "../model/sionna-spectrum-propagation-loss-model.h"
 #include "../model/he-data-tone-mask.h"
 #include "ns3/minstrel-ht-wifi-manager.h"
@@ -305,762 +309,7 @@ MakeCsiArrayIdentity(const SionnaMimoArrayConfiguration& array,
     return identity;
 }
 
-MultiUserChannelSnapshot
-SubsetSnapshot(const MultiUserChannelSnapshot& snapshot, const std::set<uint32_t>& userIds)
-{
-    MultiUserChannelSnapshot subset{snapshot.csiTimestamp, snapshot.direction, {}};
-    for (const auto& user : snapshot.users)
-    {
-        if (userIds.count(user.userId) != 0)
-        {
-            subset.users.push_back(user);
-        }
-    }
-    if (subset.users.size() != userIds.size())
-    {
-        Reject("the downlink snapshot does not contain every scheduled stable user ID");
-    }
-    return subset;
-}
 
-class SionnaMimoDownlinkScheduler final : public MultiUserScheduler
-{
-  public:
-    void Configure(Ptr<WifiNetDevice> apDevice,
-                   std::vector<SionnaMimoStationBinding> stationBindings,
-                   Ptr<SionnaSpectrumPropagationLossModel> spectrumModel,
-                   SionnaMimoDownlinkSnapshotProvider snapshotProvider,
-                   DlMuMimoRuntimeConfiguration runtimeConfiguration,
-                   SionnaMimoDownlinkScheduling scheduling,
-                   SionnaMimoDownlinkDiagnostic diagnostic,
-                   SionnaMimoDownlinkRateControl rateControl,
-                   const SionnaMimoConfiguration& configuration)
-    {
-        std::sort(stationBindings.begin(),
-                  stationBindings.end(),
-                  [](const auto& lhs, const auto& rhs) { return lhs.userId < rhs.userId; });
-        m_apDevice = apDevice;
-        m_stationBindings = std::move(stationBindings);
-        m_spectrumModel = spectrumModel;
-        m_snapshotProvider = std::move(snapshotProvider);
-        m_runtimeConfiguration = runtimeConfiguration;
-        m_runtime.emplace(std::move(runtimeConfiguration));
-        m_scheduling = scheduling;
-        m_diagnostic = std::move(diagnostic);
-        m_rateControl = rateControl;
-        m_rateMapping = CreateObject<HeSuMimoLinkAbstraction>();
-        m_rateMapping->SetEffectiveSinrModel(configuration.effectiveSinrModel);
-        for (const auto& [mcs, beta] : configuration.eesmBetaLinear) m_rateMapping->SetEesmBeta(mcs, beta);
-        for (const auto& [key, offset] : configuration.awgnSnrOffsetsDb)
-            m_rateMapping->SetAwgnSnrOffsetDb(key, offset);
-        m_phy = apDevice->GetPhy();
-        m_phy->TraceConnectWithoutContext(
-            "PhyTxPsduBegin",
-            MakeCallback(&SionnaMimoDownlinkScheduler::InstallAtTransmissionTime, this));
-    }
-
-  private:
-    struct Candidate
-    {
-        uint32_t userId;
-        uint16_t staId;
-        Mac48Address address;
-        Ptr<WifiMpdu> mpdu;
-        uint8_t mcs;
-    };
-
-    TxFormat SelectTxFormat() override
-    {
-        m_hasPendingDlMu = false;
-        if (m_diagnostic)
-        {
-            m_decision = {};
-            m_decision.id = ++m_decisionId;
-            m_decision.time = Simulator::Now();
-            m_decision.availableTime = m_availableTime;
-            m_decision.initialFrame = m_initialFrame;
-            m_decision.allowedWidth = m_allowedWidth;
-            for (const auto& binding : m_stationBindings)
-            {
-                SionnaMimoDownlinkUserStatus status;
-                status.userId = binding.userId;
-                status.nodeId = binding.stationDevice->GetNode()->GetId();
-                m_decision.users.push_back(status);
-            }
-        }
-        if (m_scheduling == SionnaMimoDownlinkScheduling::SU_ROUND_ROBIN)
-        {
-            if (m_diagnostic)
-            {
-                m_decision.outcome = "policy_su";
-                m_diagnostic(m_decision);
-            }
-            return SU_TX;
-        }
-        const bool mu = BuildDlMuInfo();
-        if (m_diagnostic)
-        {
-            if (mu) m_decision.outcome = "mu_ready";
-            m_diagnostic(m_decision);
-        }
-        return mu ? DL_MU_TX : SU_TX;
-    }
-
-    DlMuInfo ComputeDlMuInfo() override
-    {
-        NS_ABORT_MSG_IF(!m_hasPendingDlMu, "Sionna downlink scheduler has no prepared MU PPDU");
-        m_hasPendingDlMu = false;
-        return std::move(m_pendingDlMu);
-    }
-
-    UlMuInfo ComputeUlMuInfo() override
-    {
-        return UlMuInfo{};
-    }
-
-    bool RejectGroup(const std::string& reason, const std::string& detail = {})
-    {
-        if (m_diagnostic)
-        {
-            m_decision.outcome = reason;
-            m_decision.detail = detail;
-        }
-        return false;
-    }
-
-    using RateTable = std::map<uint32_t, std::array<double, 12>>;
-
-    Ptr<WifiNetDevice> Station(uint32_t userId) const
-    {
-        return std::find_if(m_stationBindings.begin(), m_stationBindings.end(),
-            [userId](const auto& b) { return b.userId == userId; })->stationDevice;
-    }
-
-    // LDPC when the AP and every group member support it, as ns-3 decides for
-    // SU (WifiRemoteStationManager::UseLdpcForDestination). 802.11ax allows BCC
-    // only up to HE-MCS 9 and on RUs of at most 242 tones.
-    bool UseLdpc(const std::vector<Candidate>& users) const
-    {
-        const auto manager = GetWifiRemoteStationManager(m_linkId);
-        return std::all_of(users.begin(), users.end(), [&manager](const auto& u) {
-            return manager->UseLdpcForDestination(u.address);
-        });
-    }
-
-    static uint8_t MaxMcs(bool ldpc)
-    {
-        return ldpc ? 11 : 9;
-    }
-
-    uint16_t GuardIntervalNs() const
-    {
-        return m_apMac->GetHeConfiguration()->GetGuardInterval().GetNanoSeconds();
-    }
-
-    WifiTxVector MuVector(const std::vector<Candidate>& users) const
-    {
-        WifiTxVector tx;
-        tx.SetPreambleType(WIFI_PREAMBLE_HE_MU);
-        tx.SetChannelWidth(m_allowedWidth);
-        tx.SetGuardInterval(GuardIntervalNs());
-        tx.SetLdpc(UseLdpc(users));
-        tx.SetBssColor(m_apMac->GetHeConfiguration()->GetBssColor());
-        for (const auto& u : users)
-            tx.SetHeMuUserInfo(u.staId, {{HeRu::GetRuType(m_allowedWidth), 1, true}, u.mcs, 1});
-        return tx;
-    }
-
-    void UpdateRateSnapshot(const MultiUserChannelSnapshot& snapshot)
-    {
-        const auto mask = m_phy->GetTxMaskRejectionParams();
-        auto psd = WifiSpectrumValueHelper::CreateHeOfdmTxPowerSpectralDensity(
-            m_phy->GetFrequency(), m_allowedWidth, DbmToW(m_phy->GetTxPowerStart() + m_phy->GetTxGain()),
-            m_phy->GetGuardBandwidth(m_allowedWidth), std::get<0>(mask), std::get<1>(mask), std::get<2>(mask));
-        double power = 0;
-        const auto center = (psd->GetValuesN() - 1) / 2;
-        for (const auto& range : HeRu::GetSubcarrierGroup(m_allowedWidth, HeRu::GetRuType(m_allowedWidth), 1))
-            for (int sc = range.first; sc <= range.second; ++sc)
-                power += (*psd)[center + sc] * 78125.0;
-        std::vector<double> rxGains;
-        for (const auto& b : m_stationBindings) rxGains.push_back(b.stationDevice->GetPhy()->GetRxGain());
-        bool same = m_rateSnapshot && power == m_ruPower && rxGains == m_rxGains &&
-                    snapshot.users.size() == m_rateSnapshot->users.size();
-        if (same)
-            for (std::size_t i = 0; i < snapshot.users.size(); ++i)
-            {
-                const auto& a = snapshot.users[i];
-                const auto& b = m_rateSnapshot->users[i];
-                same &= a.userId == b.userId && a.widebandLossDb == b.widebandLossDb &&
-                        a.frequencies == b.frequencies &&
-                        a.channel.GetCoefficients() == b.channel.GetCoefficients();
-            }
-        if (!same)
-        {
-            m_rateCache.clear();
-            m_rateSnapshot = snapshot;
-            m_ruPower = power;
-            m_rxGains = std::move(rxGains);
-        }
-    }
-
-    const RateTable& GroupRates(const std::vector<Candidate>& users,
-                                const MultiUserChannelSnapshot& snapshot)
-    {
-        std::vector<uint32_t> ids;
-        for (const auto& u : users) ids.push_back(u.userId);
-        std::sort(ids.begin(), ids.end());
-        auto found = m_rateCache.find(ids);
-        if (found != m_rateCache.end()) return found->second;
-        const auto group = SubsetSnapshot(snapshot, std::set<uint32_t>(ids.begin(), ids.end()));
-        std::vector<DlMuMimoStreamMapping> mappings;
-        std::vector<DlMuMimoUserSnr> snrs;
-        for (const auto& u : group.users)
-        {
-            mappings.push_back({u.userId, 0});
-            const auto rx = Station(u.userId)->GetPhy();
-            const auto budget = WifiLinkBudget::Calculate(
-                WToDbm(m_ruPower) + rx->GetRxGain(), u.widebandLossDb, m_allowedWidth * 1e6, 290,
-                m_spectrumModel->GetReceiverNoiseFigureDb());
-            snrs.push_back({u.userId, budget.GetReferenceSnrLinear(), 0});
-        }
-        const auto precoding = m_runtimeConfiguration.precoder == DlMuMimoRuntimePrecoder::ZERO_FORCING
-            ? DlMuMimoPrecodingMatrix::ZeroForcing(group, mappings, m_runtimeConfiguration.rankTolerance)
-            : DlMuMimoPrecodingMatrix::RegularizedZeroForcing(group, mappings,
-                m_runtimeConfiguration.rzfAlpha, m_runtimeConfiguration.rankTolerance);
-        const auto link = DlMuMimoLinkModel::Calculate(group, precoding, snrs);
-        const auto bins = HeDataToneMask::GetDataBins(m_allowedWidth, HeRu::GetRuType(m_allowedWidth), 1,
-            group.users.front().channel.GetNumSubcarriers() / 2);
-        RateTable rates;
-        for (const auto& u : group.users)
-        {
-            std::vector<double> tones;
-            for (auto sc : bins) tones.push_back(link.GetUserById(u.userId).GetSinrLinear(sc, 0));
-            for (uint8_t mcs = 0; mcs < 12; ++mcs)
-                if (m_rateMapping->GetEffectiveSinrModel() != SionnaMimoEffectiveSinrModel::EESM ||
-                    m_rateMapping->HasEesmBeta(mcs))
-                    rates[u.userId][mcs] = m_rateMapping->CalculateEffectiveSinr(tones, mcs);
-        }
-        return m_rateCache.emplace(std::move(ids), std::move(rates)).first->second;
-    }
-
-    // Read-only estimate before aggregation; actual PSDU sizes refine rates once afterward.
-    uint32_t PlannedSize(const Candidate& u, const WifiTxVector& tx) const
-    {
-        const auto tid = u.mpdu->GetHeader().GetQosTid();
-        const WifiContainerQueueId queue{WIFI_QOSDATA_QUEUE, WIFI_UNICAST, u.address, tid};
-        const auto bytes = m_edca->GetWifiMacQueue()->GetNBytes(queue);
-        const auto packets = bytes ? m_edca->GetWifiMacQueue()->GetNPackets(queue) : 0;
-        const uint32_t limit = m_apMac->GetMaxAmpduSize(m_edca->GetAccessCategory());
-        const auto payloadTime = GetPpduMaxTime(WIFI_PREAMBLE_HE_MU) -
-            WifiPhy::CalculatePhyPreambleAndHeaderDuration(tx) - NanoSeconds(12800 + tx.GetGuardInterval());
-        const uint32_t durationLimit = tx.GetMode(u.staId).GetDataRate(tx, u.staId) *
-            payloadTime.GetSeconds() / 8;
-        return std::max(u.mpdu->GetSize() + 4,
-            std::min({bytes + 4 * packets, limit ? limit : u.mpdu->GetSize() + 4, durationLimit}));
-    }
-
-    double RateScore(const std::vector<Candidate>& users, const RateTable& rates,
-                     const std::map<uint16_t, uint32_t>& sizes = {})
-    {
-        WifiTxParameters params;
-        params.m_txVector = MuVector(users);
-        const auto available = m_initialFrame ? Time::Min() : m_availableTime;
-        Time duration;
-        double delivered = 0;
-        for (const auto& u : users)
-        {
-            const auto capabilities = GetWifiRemoteStationManager(m_linkId)->GetStationHeCapabilities(u.address);
-            if (!capabilities || !capabilities->IsSupportedRxMcs(u.mcs)) return 0;
-            const auto sinr = rates.at(u.userId)[u.mcs];
-            if (sinr <= 0 || !GetHeFem(m_linkId)->TryAddMpdu(u.mpdu, params, available)) return 0;
-            const auto size = sizes.empty() ? PlannedSize(u, params.m_txVector) : sizes.at(u.staId);
-            duration = std::max(duration, WifiPhy::CalculateTxDuration(
-                size, params.m_txVector, m_phy->GetPhyBand(), u.staId));
-            PointerValue pointer;
-            Station(u.userId)->GetPhy()->GetAttribute("InterferenceHelper", pointer);
-            auto error = pointer.Get<InterferenceHelper>()->GetErrorRateModel();
-            const double adjusted = m_rateMapping->GetErrorModelSinrLinear(u.mcs,
-                params.m_txVector, size, 1, u.staId, sinr);
-            const double success = error->GetChunkSuccessRate(params.m_txVector.GetMode(u.staId),
-                params.m_txVector, adjusted, uint64_t(size) * 8, 1, WIFI_PPDU_FIELD_DATA, u.staId);
-            delivered += size * success;
-        }
-        if (duration > GetPpduMaxTime(WIFI_PREAMBLE_HE_MU)) return 0;
-        auto fem = GetHeFem(m_linkId);
-        fem->CalculateAcknowledgmentTime(params.m_acknowledgment.get());
-        fem->CalculateProtectionTime(params.m_protection.get());
-        const auto total = duration + params.m_acknowledgment->acknowledgmentTime +
-                           params.m_protection->protectionTime;
-        if (!m_initialFrame && available != Time::Min() && total > available) return 0;
-        return total.IsStrictlyPositive() ? delivered / total.GetSeconds() : 0;
-    }
-
-    double OptimizeRates(std::vector<Candidate>& users, const RateTable& rates,
-                         const std::map<uint16_t, uint32_t>& sizes = {})
-    {
-        // Start at each user's highest supported rate. A low-rate start can trap
-        // coordinate search: speeding up only one user leaves the common PPDU
-        // duration unchanged, so an equally fast group is never considered.
-        const uint8_t maxMcs = MaxMcs(UseLdpc(users));
-        for (auto& u : users)
-        {
-            const auto capabilities = GetWifiRemoteStationManager(m_linkId)->GetStationHeCapabilities(u.address);
-            for (uint8_t mcs = 0; mcs <= maxMcs; ++mcs)
-                if (capabilities && capabilities->IsSupportedRxMcs(mcs) && rates.at(u.userId)[mcs] > 0)
-                    u.mcs = mcs;
-        }
-        // Bounded coordinate search accounts for the common, longest-user PPDU.
-        for (unsigned pass = 0; pass < 2; ++pass)
-            for (auto& u : users)
-            {
-                uint8_t best = u.mcs;
-                double score = -1;
-                for (uint8_t mcs = 0; mcs <= maxMcs; ++mcs)
-                {
-                    u.mcs = mcs;
-                    const auto value = RateScore(users, rates, sizes);
-                    if (value > score) { score = value; best = mcs; }
-                }
-                u.mcs = best;
-            }
-        return RateScore(users, rates, sizes);
-    }
-
-    bool ChooseIdealGroup(std::vector<Candidate>& candidates)
-    {
-        const auto now = Simulator::Now();
-        const auto snapshot = m_snapshotProvider(m_runtimeConfiguration.timing.ResolveCsiTimestamp(now));
-        UpdateRateSnapshot(snapshot);
-        const bool adaptive = m_scheduling == SionnaMimoDownlinkScheduling::MU_ADAPTIVE;
-        if (!adaptive)
-        {
-            for (auto id : m_runtimeConfiguration.requestedUserIds)
-                if (std::none_of(candidates.begin(), candidates.end(),
-                    [id](const auto& u) { return u.userId == id; }))
-                    return RejectGroup("incomplete_fixed_group");
-            candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [this](const auto& u) {
-                return std::find(m_runtimeConfiguration.requestedUserIds.begin(),
-                    m_runtimeConfiguration.requestedUserIds.end(), u.userId) ==
-                    m_runtimeConfiguration.requestedUserIds.end();
-            }), candidates.end());
-            const auto& rates = GroupRates(candidates, snapshot);
-            return OptimizeRates(candidates, rates) > 0 || RejectGroup("no_viable_mu_rate");
-        }
-        // Oldest-served eligible user is mandatory, so pruning cannot starve a weak peer.
-        std::stable_sort(candidates.begin(), candidates.end(), [this](const auto& a, const auto& b) {
-            return std::make_pair(m_lastService[a.userId], a.userId) <
-                   std::make_pair(m_lastService[b.userId], b.userId);
-        });
-        auto group = candidates;
-        std::vector<Candidate> best;
-        double bestScore = 0;
-        while (group.size() >= 2)
-        {
-            const RateTable* rates = nullptr;
-            try
-            {
-                rates = &GroupRates(group, snapshot);
-                const double score = OptimizeRates(group, *rates);
-                if (score > bestScore) { bestScore = score; best = group; }
-            }
-            catch (const std::invalid_argument&) { /* prune an infeasible group */ }
-            auto remove = group.end() - 1;
-            if (rates)
-                remove = std::min_element(group.begin() + 1, group.end(),
-                    [rates](const auto& a, const auto& b) {
-                        return rates->at(a.userId)[0] < rates->at(b.userId)[0];
-                    });
-            group.erase(remove);
-        }
-        if (best.empty()) return RejectGroup("no_viable_mu_group");
-        candidates = std::move(best);
-        auto config = m_runtimeConfiguration;
-        config.groupingMode = DlMuMimoGroupingMode::FIXED;
-        config.requestedGroupSize = 0;
-        config.requestedUserIds.clear();
-        for (const auto& u : candidates) config.requestedUserIds.push_back(u.userId);
-        m_runtime.emplace(config);
-        return true;
-    }
-
-    bool BuildDlMuInfo()
-    {
-        // Full-channel MU only; a narrowed channel-access opportunity uses SU.
-        if ((m_allowedWidth != 20 && m_allowedWidth != 40 &&
-             m_allowedWidth != 80 && m_allowedWidth != 160) ||
-            !m_edca || !m_runtime || !m_phy || m_allowedWidth != m_phy->GetChannelWidth())
-        {
-            ++m_rejectedGroups;
-            return RejectGroup("unsupported_scheduler_context");
-        }
-        Ptr<WifiMpdu> first = m_edca->PeekNextMpdu(m_linkId);
-        if (!first || !first->GetHeader().IsQosData())
-        {
-            return RejectGroup(first ? "non_qos_head" : "no_eligible_head");
-        }
-        const uint8_t tid = first->GetHeader().GetQosTid();
-        if (m_diagnostic) m_decision.tid = tid;
-        const HeRu::RuSpec ru{HeRu::GetRuType(m_allowedWidth), 1, true};
-        std::vector<Candidate> candidates;
-        DlMuInfo candidateInfo;
-        candidateInfo.txParams.m_txVector.SetPreambleType(WIFI_PREAMBLE_HE_MU);
-        candidateInfo.txParams.m_txVector.SetChannelWidth(m_allowedWidth);
-        candidateInfo.txParams.m_txVector.SetGuardInterval(GuardIntervalNs());
-        candidateInfo.txParams.m_txVector.SetBssColor(m_apMac->GetHeConfiguration()->GetBssColor());
-        bool bccExcluded = false;
-
-        for (std::size_t index = 0; index < m_stationBindings.size(); ++index)
-        {
-            const auto& binding = m_stationBindings[index];
-            const Mac48Address address = binding.stationDevice->GetMac()->GetAddress();
-            const uint16_t staId = m_apMac->GetAssociationId(address, m_linkId);
-            auto* status = m_diagnostic ? &m_decision.users[index] : nullptr;
-            if (status)
-            {
-                status->staId = staId;
-                const WifiContainerQueueId queue{WIFI_QOSDATA_QUEUE, WIFI_UNICAST, address, tid};
-                status->queuedBytes = m_edca->GetWifiMacQueue()->GetNBytes(queue);
-                status->queuedPackets = status->queuedBytes
-                    ? m_edca->GetWifiMacQueue()->GetNPackets(queue) : 0;
-            }
-            if (staId == SU_STA_ID)
-            {
-                if (status) status->eligibility = "unassociated";
-                continue;
-            }
-            if (!m_apMac->GetBaAgreementEstablishedAsOriginator(address, tid))
-            {
-                if (status) status->eligibility = "missing_block_ack";
-                continue;
-            }
-            if (!GetWifiRemoteStationManager(m_linkId)->GetHeSupported(address))
-            {
-                if (status) status->eligibility = "not_he_capable";
-                continue;
-            }
-            if (ru.GetRuType() > HeRu::RU_242_TONE &&
-                !GetWifiRemoteStationManager(m_linkId)->UseLdpcForDestination(address))
-            {
-                if (status) status->eligibility = "bcc_ru_not_allowed";
-                bccExcluded = true;
-                continue;
-            }
-            Ptr<WifiMpdu> mpdu = m_edca->PeekNextMpdu(m_linkId, tid, address);
-            if (!mpdu)
-            {
-                if (status) status->eligibility = status->queuedPackets
-                    ? "queued_not_transmittable" : "empty_queue";
-                continue;
-            }
-            uint8_t mcs = 0;
-            if (m_rateControl == SionnaMimoDownlinkRateControl::STATION_MANAGER)
-            {
-                const WifiTxVector suTx =
-                    GetWifiRemoteStationManager(m_linkId)->GetDataTxVector(mpdu->GetHeader(), m_allowedWidth);
-                if (!suTx.GetModeInitialized() || suTx.GetMode().GetModulationClass() != WIFI_MOD_CLASS_HE ||
-                    (m_spectrumModel->GetEffectiveSinrModel() == SionnaMimoEffectiveSinrModel::EESM &&
-                     !m_spectrumModel->HasEesmBeta(suTx.GetMode().GetMcsValue())))
-                {
-                    ++m_rejectedGroups;
-                    if (status) status->eligibility = "invalid_rate";
-                    return RejectGroup("invalid_rate");
-                }
-                mcs = suTx.GetMode().GetMcsValue();
-            }
-            if (status) status->eligibility = "eligible";
-            candidateInfo.txParams.m_txVector.SetHeMuUserInfo(staId, {ru, mcs, 1});
-            candidateInfo.psduMap.emplace(staId, Create<WifiPsdu>(mpdu, true));
-            candidates.push_back({binding.userId, staId, address, mpdu, mcs});
-        }
-        if (candidates.size() < 2)
-        {
-            if (bccExcluded)
-            {
-                ++m_rejectedGroups;
-                return RejectGroup("bcc_ru_not_allowed");
-            }
-            return RejectGroup("fewer_than_two_candidates");
-        }
-        if (m_rateControl == SionnaMimoDownlinkRateControl::STATION_MANAGER)
-        {
-            const bool ldpc = UseLdpc(candidates);
-            for (const auto& candidate : candidates)
-            {
-                if (candidate.mcs > MaxMcs(ldpc))
-                {
-                    ++m_rejectedGroups;
-                    return RejectGroup("invalid_rate", "BCC allows HE-MCS 0-9");
-                }
-            }
-            candidateInfo.txParams.m_txVector.SetLdpc(ldpc);
-        }
-
-        if (m_rateControl == SionnaMimoDownlinkRateControl::IDEAL_CSI)
-        {
-            try { if (!ChooseIdealGroup(candidates)) return false; }
-            catch (const std::invalid_argument& error) { return RejectGroup("ideal_csi_rejected", error.what()); }
-            candidateInfo = {};
-            candidateInfo.txParams.m_txVector = MuVector(candidates);
-            for (const auto& u : candidates)
-                candidateInfo.psduMap.emplace(u.staId, Create<WifiPsdu>(u.mpdu, true));
-        }
-
-        std::vector<DlMuMimoStaUserBinding> runtimeBindings;
-        std::set<uint32_t> candidateUserIds;
-        for (const auto& candidate : candidates)
-        {
-            runtimeBindings.push_back({candidate.staId, candidate.userId});
-            candidateUserIds.insert(candidate.userId);
-        }
-
-        std::optional<DlMuMimoRuntimeSelection> selection;
-        try
-        {
-            const Time now = Simulator::Now();
-            const Time csiTime = m_runtimeConfiguration.timing.ResolveCsiTimestamp(now);
-            selection = m_runtime->SelectAndStore(
-                m_apDevice->GetNode()->GetId(),
-                SubsetSnapshot(m_snapshotProvider(csiTime), candidateUserIds),
-                candidateInfo,
-                runtimeBindings,
-                now);
-        }
-        catch (const std::invalid_argument& error)
-        {
-            ++m_rejectedGroups;
-            const std::string detail = error.what();
-            return RejectGroup(detail.find("numerical rank") != std::string::npos ? "rank_rejected"
-                : detail.find("fixed requested user is absent") != std::string::npos
-                    ? "incomplete_fixed_group" : "runtime_rejected", detail);
-        }
-
-        DlMuInfo finalInfo;
-        finalInfo.txParams.m_txVector.SetPreambleType(WIFI_PREAMBLE_HE_MU);
-        finalInfo.txParams.m_txVector.SetChannelWidth(m_allowedWidth);
-        finalInfo.txParams.m_txVector.SetGuardInterval(GuardIntervalNs());
-        finalInfo.txParams.m_txVector.SetBssColor(m_apMac->GetHeConfiguration()->GetBssColor());
-        std::vector<Candidate> selected;
-        for (const auto& selectedUser : selection->GetUsers())
-        {
-            const auto candidate = std::find_if(candidates.begin(),
-                                                candidates.end(),
-                                                [&](const auto& value) {
-                                                    return value.userId == selectedUser.userId &&
-                                                           value.staId == selectedUser.staId;
-                                                });
-            if (candidate == candidates.end())
-            {
-                ++m_rejectedGroups;
-                return RejectGroup("selected_user_missing");
-            }
-            finalInfo.txParams.m_txVector.SetHeMuUserInfo(
-                candidate->staId, {ru, candidate->mcs, 1});
-            selected.push_back(*candidate);
-        }
-        if (selected.size() < 2)
-        {
-            ++m_rejectedGroups;
-            return RejectGroup("fewer_than_two_selected");
-        }
-        finalInfo.txParams.m_txVector.SetLdpc(UseLdpc(selected));
-
-        const Time available = m_initialFrame ? Time::Min() : m_availableTime;
-        for (const auto& candidate : selected)
-        {
-            if (!GetHeFem(m_linkId)->TryAddMpdu(candidate.mpdu, finalInfo.txParams, available))
-            {
-                ++m_rejectedGroups;
-                return RejectGroup("mpdu_time_or_size_limit");
-            }
-        }
-        for (const auto& candidate : selected)
-        {
-            Ptr<WifiMpdu> item = candidate.mpdu;
-            if (!item->GetHeader().IsRetry())
-            {
-                item = GetHeFem(m_linkId)->GetMsduAggregator()->GetNextAmsdu(
-                    candidate.mpdu, finalInfo.txParams, m_availableTime);
-                if (!item)
-                {
-                    item = candidate.mpdu;
-                }
-                m_edca->AssignSequenceNumber(item);
-            }
-            auto mpduList = GetHeFem(m_linkId)->GetMpduAggregator()->GetNextAmpdu(
-                item, finalInfo.txParams, m_availableTime);
-            finalInfo.psduMap[candidate.staId] =
-                mpduList.size() > 1 ? Create<WifiPsdu>(std::move(mpduList))
-                                    : Create<WifiPsdu>(item, true);
-        }
-        if (m_rateControl == SionnaMimoDownlinkRateControl::IDEAL_CSI)
-        {
-            std::map<uint16_t, uint32_t> sizes;
-            for (const auto& [id, psdu] : finalInfo.psduMap) sizes[id] = psdu->GetSize();
-            auto refined = selected;
-            const auto& rates = GroupRates(selected, *m_rateSnapshot);
-            if (OptimizeRates(refined, rates, sizes) > 0)
-            {
-                WifiTxParameters params;
-                params.m_txVector = MuVector(refined);
-                bool fits = true;
-                for (const auto& [id, psdu] : finalInfo.psduMap)
-                    for (const auto& mpdu : *psdu)
-                        fits &= GetHeFem(m_linkId)->TryAddMpdu(mpdu, params, available);
-                if (fits) finalInfo.txParams = std::move(params);
-            }
-            if (m_diagnostic) m_decision.detail = "ideal_csi; bounded rate/size refinement; oldest eligible user retained";
-        }
-        m_pendingDlMu = std::move(finalInfo);
-        m_hasPendingDlMu = true;
-        ++m_muTransmissions;
-        return true;
-    }
-
-    void InstallAtTransmissionTime(WifiConstPsduMap psduMap, WifiTxVector txVector, double)
-    {
-        if (!m_apMac)
-        {
-            return;
-        }
-        if (m_rateControl == SionnaMimoDownlinkRateControl::IDEAL_CSI)
-        {
-            auto minstrel = DynamicCast<MinstrelHtWifiManager>(GetWifiRemoteStationManager(m_linkId));
-            for (const auto& [id, psdu] : psduMap)
-                if (psdu->GetHeader(0).IsQosData())
-                {
-                    if (minstrel) minstrel->SetExternalDataRate(psdu->GetAddr1(), txVector.IsDlMu());
-                    for (const auto& b : m_stationBindings)
-                        if (b.stationDevice->GetMac()->GetAddress() == psdu->GetAddr1())
-                            m_lastService[b.userId] = Simulator::Now();
-                }
-        }
-        try
-        {
-            if (txVector.GetPreambleType() == WIFI_PREAMBLE_HE_SU)
-            {
-                if (psduMap.empty())
-                {
-                    return;
-                }
-                const Mac48Address receiver = psduMap.begin()->second->GetAddr1();
-                const auto binding = std::find_if(m_stationBindings.begin(),
-                                                  m_stationBindings.end(),
-                                                  [&](const auto& value) {
-                                                      return value.stationDevice->GetMac()->GetAddress() ==
-                                                             receiver;
-                                                  });
-                if (binding == m_stationBindings.end())
-                {
-                    return;
-                }
-                const auto snapshot = m_snapshotProvider(Simulator::Now());
-                const auto user = std::find_if(snapshot.users.begin(),
-                                               snapshot.users.end(),
-                                               [&](const auto& value) {
-                                                   return value.userId == binding->userId &&
-                                                          value.txNodeId == m_apDevice->GetNode()->GetId();
-                                               });
-                if (user == snapshot.users.end())
-                {
-                    Reject("the current SU transmission snapshot has no destination user");
-                }
-                m_spectrumModel->SetDownlinkTransmissionSnapshot(snapshot);
-                m_spectrumModel->SetPrecodingMatrix(
-                    MimoPrecodingMatrix::MaximumRatioTransmission(user->channel));
-                return;
-            }
-            if (txVector.GetPreambleType() != WIFI_PREAMBLE_HE_MU || !m_runtime)
-            {
-                return;
-            }
-            DlMuInfo emitted;
-            emitted.txParams.m_txVector = txVector;
-            std::vector<DlMuMimoStaUserBinding> bindings;
-            std::set<uint32_t> userIds;
-            for (const auto& binding : m_stationBindings)
-            {
-                const uint16_t staId =
-                    m_apMac->GetAssociationId(binding.stationDevice->GetMac()->GetAddress(), m_linkId);
-                const auto psdu = psduMap.find(staId);
-                if (staId != SU_STA_ID && psdu != psduMap.end() &&
-                    txVector.GetHeMuUserInfoMap().count(staId) != 0)
-                {
-                    emitted.psduMap.emplace(staId, ConstCast<WifiPsdu>(psdu->second));
-                    bindings.push_back({staId, binding.userId});
-                    userIds.insert(binding.userId);
-                }
-            }
-            const Time now = Simulator::Now();
-            const Time csiTime = m_runtimeConfiguration.timing.ResolveCsiTimestamp(now);
-            const auto csiSnapshot = SubsetSnapshot(m_snapshotProvider(csiTime), userIds);
-            const auto transmissionSnapshot = SubsetSnapshot(m_snapshotProvider(now), userIds);
-            if (m_scheduling == SionnaMimoDownlinkScheduling::MU_ADAPTIVE)
-            {
-                auto config = m_runtimeConfiguration;
-                config.groupingMode = DlMuMimoGroupingMode::FIXED;
-                config.requestedGroupSize = 0;
-                config.requestedUserIds.assign(userIds.begin(), userIds.end());
-                m_runtime.emplace(config);
-            }
-            m_runtime->SelectAndStore(m_apDevice->GetNode()->GetId(),
-                                      csiSnapshot,
-                                      emitted,
-                                      bindings,
-                                      now);
-            m_spectrumModel->ClearPrecodingMatrix();
-            m_runtime->Install(*m_spectrumModel,
-                               m_apDevice->GetNode()->GetId(),
-                               emitted,
-                               bindings,
-                               transmissionSnapshot,
-                               now);
-            m_spectrumModel->SetDownlinkTransmissionSnapshot(m_snapshotProvider(now));
-        }
-        catch (const std::invalid_argument& error)
-        {
-            NS_ABORT_MSG("Sionna downlink scheduler rejected the emitted MU PPDU: " << error.what());
-        }
-    }
-
-    void DoDispose() override
-    {
-        if (m_phy)
-        {
-            m_phy->TraceDisconnectWithoutContext(
-                "PhyTxPsduBegin",
-                MakeCallback(&SionnaMimoDownlinkScheduler::InstallAtTransmissionTime, this));
-        }
-        m_phy = nullptr;
-        m_apDevice = nullptr;
-        m_spectrumModel = nullptr;
-        m_stationBindings.clear();
-        m_runtime.reset();
-        MultiUserScheduler::DoDispose();
-    }
-
-    Ptr<WifiNetDevice> m_apDevice;
-    Ptr<WifiPhy> m_phy;
-    std::vector<SionnaMimoStationBinding> m_stationBindings;
-    Ptr<SionnaSpectrumPropagationLossModel> m_spectrumModel;
-    SionnaMimoDownlinkSnapshotProvider m_snapshotProvider;
-    std::optional<DlMuMimoRuntime> m_runtime;
-    DlMuMimoRuntimeConfiguration m_runtimeConfiguration;
-    SionnaMimoDownlinkScheduling m_scheduling{SionnaMimoDownlinkScheduling::MU};
-    DlMuInfo m_pendingDlMu;
-    bool m_hasPendingDlMu{false};
-    uint64_t m_muTransmissions{0};
-    uint64_t m_rejectedGroups{0};
-    SionnaMimoDownlinkDiagnostic m_diagnostic;
-    SionnaMimoDownlinkDecision m_decision;
-    uint64_t m_decisionId{0};
-    SionnaMimoDownlinkRateControl m_rateControl{SionnaMimoDownlinkRateControl::STATION_MANAGER};
-    Ptr<HeSuMimoLinkAbstraction> m_rateMapping;
-    std::optional<MultiUserChannelSnapshot> m_rateSnapshot;
-    std::map<std::vector<uint32_t>, RateTable> m_rateCache;
-    std::map<uint32_t, Time> m_lastService;
-    double m_ruPower{0};
-    std::vector<double> m_rxGains;
-};
 
 } // namespace
 
@@ -1308,6 +557,79 @@ SionnaMimoHelper::ApplyForHeMcs(
     Apply(sionnaHelper, txPhyHelper, rxPhyHelper, spectrumModel);
 }
 
+SionnaMimoDownlinkSnapshotProvider
+SionnaMimoHelper::CreateCacheSnapshotProvider(Ptr<SionnaPropagationCache> cache,
+                                              Ptr<Node> apNode,
+                                              const NodeContainer& staNodes) const
+{
+    if (!cache || !apNode || staNodes.GetN() == 0)
+    {
+        Reject("the cache snapshot provider requires a cache, an AP node and stations");
+    }
+    Ptr<WifiNetDevice> apDevice;
+    for (uint32_t i = 0; i < apNode->GetNDevices() && !apDevice; ++i)
+    {
+        apDevice = DynamicCast<WifiNetDevice>(apNode->GetDevice(i));
+    }
+    if (!apDevice || !apNode->GetObject<MobilityModel>())
+    {
+        Reject("the cache snapshot provider requires an AP with a Wi-Fi device and mobility");
+    }
+    std::vector<Ptr<Node>> stations(staNodes.Begin(), staNodes.End());
+    const uint32_t txAntennas = m_configuration.numTxAntennas;
+    const uint32_t rxAntennas = m_configuration.numRxAntennas;
+    const auto& array = m_configuration.rxArray;
+    const MultiUserReceiveArrayIdentity rxArray{array.numRows,
+                                                array.numColumns,
+                                                array.verticalSpacing,
+                                                array.horizontalSpacing,
+                                                ToSionnaPattern(array.pattern),
+                                                ToSionnaPolarization(array.polarization)};
+    return [cache, apNode, apDevice, stations, txAntennas, rxAntennas, rxArray,
+            snapshot = std::optional<MultiUserChannelSnapshot>{}](Time now) mutable {
+        if (now != Simulator::Now())
+        {
+            Reject("the cache snapshot provider supports current CSI only");
+        }
+        if (snapshot && snapshot->csiTimestamp == now)
+        {
+            return *snapshot;
+        }
+        const uint32_t bins =
+            getFFTSize(WIFI_STANDARD_80211ax, apDevice->GetPhy()->GetChannelWidth()) *
+            SionnaHelper::GUARD_MULTIPLIER;
+        MultiUserChannelSnapshot current{now, MultiUserChannelDirection::DOWNLINK, {}};
+        auto ap = apNode->GetObject<MobilityModel>();
+        for (uint32_t i = 0; i < stations.size(); ++i)
+        {
+            auto sta = stations[i]->GetObject<MobilityModel>();
+            auto channel = cache->GetPropagationChannelMatrix(ap, sta);
+            auto frequencies = cache->GetPropagationFreq(ap, sta);
+            if (channel.GetNumTxAntennas() != txAntennas ||
+                channel.GetNumRxAntennas() != rxAntennas ||
+                channel.GetNumSubcarriers() != bins || frequencies.size() != bins)
+            {
+                Reject("cache channels must match the configured antennas and HE frequency grid");
+            }
+            if (!current.users.empty() && frequencies != current.users.front().frequencies)
+            {
+                Reject("MU user frequency grids differ");
+            }
+            current.users.push_back({i + 1,
+                                     apNode->GetId(),
+                                     stations[i]->GetId(),
+                                     MultiUserChannelDirection::DOWNLINK,
+                                     now,
+                                     rxArray,
+                                     std::move(frequencies),
+                                     cache->GetPropagationLoss(ap, sta),
+                                     std::move(channel)});
+        }
+        snapshot = std::move(current);
+        return *snapshot;
+    };
+}
+
 Ptr<MultiUserScheduler>
 SionnaMimoHelper::InstallDownlink(
     Ptr<WifiNetDevice> apDevice,
@@ -1377,14 +699,22 @@ SionnaMimoHelper::InstallDownlink(
          m_configuration.dlMu->groupingMode != DlMuMimoGroupingMode::FIXED))
         Reject("ideal-CSI rates require a fixed configured user ceiling with ZF/RZF precoding");
 
-    Ptr<SionnaMimoDownlinkScheduler> scheduler = CreateObject<SionnaMimoDownlinkScheduler>();
+    auto rateMapping = CreateObject<HeSuMimoLinkAbstraction>();
+    rateMapping->SetEffectiveSinrModel(m_configuration.effectiveSinrModel);
+    for (const auto& [mcs, beta] : m_configuration.eesmBetaLinear)
+        rateMapping->SetEesmBeta(mcs, beta);
+    for (const auto& [key, offset] : m_configuration.awgnSnrOffsetsDb)
+        rateMapping->SetAwgnSnrOffsetDb(key, offset);
+    Ptr<SionnaDlMuMimoScheduler> scheduler = CreateObject<SionnaDlMuMimoScheduler>();
     scheduler->Configure(apDevice,
                          stationBindings,
                          spectrumModel,
                          std::move(snapshotProvider),
                          *m_configuration.dlMu,
                          scheduling,
-                         std::move(diagnostic), rateControl, m_configuration);
+                         std::move(diagnostic),
+                         rateControl,
+                         rateMapping);
     apMac->AggregateObject(scheduler);
     return scheduler;
 }

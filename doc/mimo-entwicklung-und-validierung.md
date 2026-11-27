@@ -1999,3 +1999,32 @@ MU-PPDU gesendet und das Ergebnis `bcc_ru_not_allowed` gemeldet, bei 20 MHz
 bestand mit vier Fällen in 0,4 s. Die Bytegleichheit der MU-Referenz bei BCC
 und 800 ns prüft der gemeinsame Abschlusslauf (Abschnitt 7.25).
 
+### 7.22 Teilphase 6.3: Scheduler als ns-3-Objekt, Standardprovider
+
+Stand 27. November 2026. Der Downlink-Scheduler liegt als
+`SionnaDlMuMimoScheduler` in `model/sionna-dl-mu-mimo-scheduler.{h,cc}` mit
+TypeId, den Attributen `Scheduling` und `RateControl`, den nur lesbaren
+Zählern `MuPpdus` und `RejectedGroups` und der Tracequelle `Decision`. Die
+zugehörigen Typen (Policy, Ratenquelle, Bindung, Entscheidung) wandern in
+seinen Header; `sionna-mimo-helper.h` bindet ihn ein, die Helper-API bleibt
+unverändert. Bewertung $S$ und MCS-Suche sind die freien Funktionen
+`SionnaRateScore` und `SionnaSearchMcs` mit unveränderter Rechenreihenfolge.
+`SionnaMimoHelper::CreateCacheSnapshotProvider` ersetzt den eigenen Provider
+des MU-Performanzbeispiels und übernimmt die Empfangsarray-Identität aus der
+Konfiguration statt fest `dipole`; die Identität dient nur dem
+Konsistenzvergleich zwischen CSI- und Übertragungssnapshot.
+
+Beim Umbau zeigte sich ein vorhandener Fehler: `MultiUserScheduler` setzt
+`m_linkId` erst beim ersten Kanalzugriff, der `IDEAL_CSI`-Pfad las ihn aber bei
+jeder AP-PPDU, auch bei Beacons. Der Wert war zuvor zufällig null; im neuen
+Objekt löste er eine Assertion in `WifiMac::GetLink` aus. Der Konstruktor setzt
+jetzt Link 0, der für einen HE-AP ohne MLO ohnehin gilt.
+
+Tests auf ai1 (Kopie unter `~/ns3sionna-phase6`, ns-3.40, 64 Kerne):
+`dl-mu-mimo-runtime` mit dem neuen Attributfall und Zähler-/Tracekontrollen im
+Schedulerlauf, `sionna` mit dem neuen Providerfall über den
+REQ/REP-Testpeer (Nutzer, Verlust, CFR, Identität, Einfrieren, Ablehnung
+nicht aktueller CSI und falscher Raster) bestanden. Die Bytegleichheit von
+`ns3_wifi_mumimo`, der ExampleAsTest-Referenzen und der CSVs eines kurzen
+MU-Performanzlaufs prüft der gemeinsame Abschlusslauf (Abschnitt 7.25).
+
