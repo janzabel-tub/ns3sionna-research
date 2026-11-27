@@ -1145,15 +1145,17 @@ RunSimulation(  const std::string environment,
             auto device = DynamicCast<WifiNetDevice>(staDevices.Get(i));
             stations.emplace(device->GetMac()->GetAddress(), device);
         }
-        auto apMobility = wifiApNode.Get(0)->GetObject<MobilityModel>();
+        // Mobility may be aggregated after the devices; resolve it per frame.
+        Ptr<Node> apNode = wifiApNode.Get(0);
         // One-antenna stations: MRT, the same precoder as the SU fallback.
         manager->Configure(
             spectrumLossModel,
-            [propagationCache, apMobility, stations](Mac48Address address)
+            [propagationCache, apNode, stations](Mac48Address address)
                 -> std::optional<SionnaIdealRateLink> {
                 const auto station = stations.find(address);
                 if (station == stations.end())
                     return std::nullopt;
+                auto apMobility = apNode->GetObject<MobilityModel>();
                 auto sta = station->second->GetNode()->GetObject<MobilityModel>();
                 return SionnaIdealRateLink{propagationCache->GetPropagationChannelMatrix(apMobility, sta),
                                            propagationCache->GetPropagationLoss(apMobility, sta),
