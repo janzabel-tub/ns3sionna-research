@@ -1,0 +1,365 @@
+# Phase 6 plan: MU-MIMO realism and fair SU/MU comparison, 19 November 2026
+
+Baseline: `cc308a9` on `feature/su-mimo-minimal` plus the working tree of
+19 November 2026. Source: the review of 19 November 2026, recorded in the model
+document (`ns3sionna_mimo_model.md`, section 7 "Offener Befund" and section 8).
+Implementer: Claude, following the workspace rules in `README.md`.
+
+## Goal
+
+Make the DL MU-MIMO results defensible as research results, in this order:
+
+1. Prove that the MU abstraction actually decides PHY packet outcomes.
+2. Remove the systematic advantages MU currently has over SU (rate selection,
+   coding, guard interval, CSI used by the SU fallback).
+3. Add the two missing realism effects with the largest expected impact:
+   quantized MU feedback, and sounding airtime with the CSI age it causes.
+
+Everything else stays out of scope (see the end of this plan).
+
+## Rules for every subphase
+
+These follow the workspace `README.md`:
+
+- Each subphase is implemented as **one** complete unit. Scope and acceptance
+  criteria below are fixed in advance; extra goals become later work.
+- New validation tests are added and run automatically, sequentially, after the
+  edits have stabilized. Build and test runs may be delegated to cheaper
+  subagents with a short brief (paths, requirements, acceptance criteria). No
+  parallel test runs on the shared tree.
+- `ns3sionna_mimo_model.md` (German, with formulas) is updated to the new state.
+  Dated evidence goes into `doc/mimo-entwicklung-und-validierung.md`. The PDF is
+  rendered exactly once after the final documentation edit of the subphase and
+  validated (page count, headings present, no renderer errors).
+- One git commit per subphase, containing only that subphase's files.
+- Changes to ns-3 core and ns3sionna stay minimal and documented. A new
+  behavior that would change existing references is opt-in. A defect fix may
+  change references; the change is then justified in the commit and the
+  protocol.
+- Every subphase keeps the existing suites green: `sionna`, `dl-mu-mimo-ru`,
+  `he-dl-mu-spectrum-ru`, `dl-mu-mimo-runtime`, `ul-mu-mimo`,
+  `he-ul-mu-mimo-phy-adapter`, `he-effective-sinr-mapping`,
+  `sionna-mimo-csi-feedback`, all `sionna-example-*` suites, and the Python
+  contract tests.
+
+## Validation environment
+
+- Local CPU machine: the existing ns-3.40 build under `ns-3.40/build`, 8 cores,
+  conda env `sionna-venv` (matplotlib available for the PDF).
+- `sionna-venv` currently has Sionna 2.0.1, while the repository pins 2.2.0.
+  All acceptance tests below use the deterministic fixed-CFR path or frozen
+  CFR data and do not need ray tracing. If a subphase needs a live RT run, I
+  ask before changing the user's environment.
+- The remote GPU server ai1 is used only when the user asks for it.
+
+## Overview
+
+| # | Subphase | Size | Depends on |
+| --- | --- | --- | --- |
+| 6.1 | MU example: make the PHY effect real and check it automatically | S | – |
+| 6.2 | Standard-compliant, comparable MU TxVector | S | 6.1 |
+| 6.3 | Scheduler as ns-3 object, shared rate scoring, stock snapshot provider | M | 6.2 |
+| 6.4 | Same rate-selection class for SU and MU | M | 6.3 |
+| 6.5 | Per-transmitter adapter state, consistent CSI for the SU fallback | M | 6.3 |
+| 6.6 | Quantized MU feedback | L | 6.5 |
+| 6.7 | Sounding airtime and sounding-driven CSI age | L | 6.6 |
+| 6.8 | SNR-aware MMSE precoder | S | 6.3 |
+| 6.9 | Phase example and end-to-end comparison | M | 6.1–6.8 |
+
+---
+
+### 6.1 MU example: make the PHY effect real and check it automatically
+
+**Problem.** `examples/ns3_wifi_mumimo.cc` adds a
+`ConstantSpectrumPropagationLossModel` (60 dB) and then the Sionna adapter to
+the same channel. In ns-3.40, `SpectrumPropagationLossModel::
+CalcRxPowerSpectralDensity` calls the next model with the *original* parameters
+and replaces the result, so the adapter's equivalent PSD is discarded. The
+reference log shows `model_PER=1` cases with zero failures, identical goodput
+for all MU methods, and an SU diagnostic SNR of ~97 dB instead of ~37 dB.
+
+**Scope.**
+
+- Confirm the cause with one run before the fix (log the PSD the PHY receives).
+- Replace the constant spectrum loss with a scalar `PropagationLossModel` of
+  60 dB (`MatrixPropagationLossModel` with a 60 dB default), so the adapter is
+  the only spectrum model.
+- Count payload failures, not just `PhyRxDrop`. First check which ns-3.40
+  trace fires on a failed payload decode, then count per user.
+- Record the mean model PER over all PPDUs per user instead of the last value.
+- Extend `--verify`: for every time-invariant case (current CSI, and the
+  orthogonal or correlated channel with ZF or RZF), the empirical PER must lie
+  inside the two-sided 99 % binomial interval around the mean model PER; the SU
+  MRT SINR must equal $2\rho$ with $\rho$ from 0 dBm, 60 dB, 20 MHz and 7 dB NF.
+- No ns-3 core patch for the chaining behavior. It is documented in the model
+  document (section 6.8) instead.
+
+**Acceptance.**
+
+- The cause is confirmed or refuted by the logged PSD. If refuted, I stop and
+  report before changing anything else.
+- The new `test/sionna-example-mumimo.reflog` passes the consistency check in
+  every time-invariant case. `mu-rzf`/correlated/current shows the predicted
+  failures. Goodput differs between methods where the model says it should.
+- SU MRT diagnostic SINR is 37.0 dB within 1e-6 dB.
+- The model document's open finding is closed, and a correction note is added
+  to the protocol.
+
+**Files.** `examples/ns3_wifi_mumimo.cc`, `test/sionna-example-mumimo.reflog`,
+docs.
+
+### 6.2 Standard-compliant, comparable MU TxVector
+
+**Problem.** The MU TxVector is always BCC with MCS 0–9. 802.11ax requires LDPC
+for RUs larger than 242 tones, so MU at 40/80/160 MHz is non-compliant. The
+SU monolith defaults to LDPC, so SU and MU differ in coding. In the
+`IDEAL_CSI` path, `MuVector` (`helper/sionna-mimo-helper.cc`) hardcodes an
+800 ns guard interval.
+
+**Scope.**
+
+- Use the `HeConfiguration` guard interval in every MU TxVector.
+- Set LDPC when the AP and every group member support it; then allow each
+  user's supported HE MCS set, up to MCS 11.
+- BCC only for RUs up to 242 tones and MCS up to 9. A BCC group on a larger
+  RU falls back to SU with the diagnostic outcome `bcc_ru_not_allowed`.
+- MU monolith: one `ldpc` option drives both SU and MU; `config.txt` records
+  the coding of each path.
+
+**Acceptance.**
+
+- Native test: MU TxVectors at 40, 80 and 160 MHz use LDPC when it is
+  supported; a BCC group on a 484-tone RU is refused; a 1600 ns or 3200 ns GI is
+  honored in the `IDEAL_CSI` path.
+- With BCC and 800 ns GI, the 6.1 MU example reference is byte-identical.
+
+**Files.** `helper/sionna-mimo-helper.cc`, `test/dl-mu-mimo-runtime-test-suite.cc`,
+`examples/performance-sionna-mumimo-monolith.cc`, docs.
+
+### 6.3 Scheduler as ns-3 object, shared rate scoring, stock snapshot provider
+
+**Problem.** The scheduler is a ~700-line class in an anonymous namespace of
+the helper file, without its own TypeId, attributes or traces. Every
+application must hand-write the snapshot provider; the MU monolith's provider
+hardcodes the RX array identity again.
+
+**Scope (refactor, no behavior change).**
+
+- Move the scheduler to `model/sionna-dl-mu-mimo-scheduler.{h,cc}` with a
+  TypeId, attributes for scheduling policy and rate control, a decision trace,
+  and readable counters (MU PPDUs, rejected groups).
+- Move the score $S$ and the MCS search (model section 5.22) into a shared
+  function that 6.4 can reuse.
+- Add a stock provider factory to the helper, for example
+  `SionnaMimoHelper::CreateCacheSnapshotProvider(cache, apNode, staNodes)`. It
+  reproduces the monolith's behavior (freeze per timestamp, grid checks) and
+  takes the RX array identity from the configuration.
+- The MU monolith uses the factory instead of its own lambda.
+
+**Acceptance.**
+
+- `ns3_wifi_mumimo` output and all ExampleAsTest references are byte-identical
+  before and after.
+- A short fixed-CFR run of the MU monolith produces byte-identical CSVs before
+  and after.
+- New unit tests cover the provider factory and the attributes.
+
+**Files.** new scheduler files, `helper/sionna-mimo-helper.{h,cc}`,
+`CMakeLists.txt`, MU monolith, tests, docs.
+
+### 6.4 Same rate-selection class for SU and MU
+
+**Problem.** MU defaults to genie rate selection, while SU uses Minstrel, which
+the protocol (7.19) shows can lose more than 100 % against the best fixed
+rate. The SU vs MU gain therefore mixes rate control with spatial
+multiplexing.
+
+**Scope.**
+
+- New `SionnaIdealRateWifiManager` in contrib (no core change). For each data
+  frame it evaluates every allowed (NSS, MCS) on the current CSI, with the same
+  SU precoding the run uses (SVD or MRT), and picks the maximum of the shared
+  score from 6.3 for a single user.
+- Both monoliths get one `RATE_CONTROL=ideal|minstrel` option. `ideal` uses the
+  new manager for SU and `IDEAL_CSI` for MU; `minstrel` uses Minstrel for SU
+  and `STATION_MANAGER` for MU. The MU scheduler's SU fallback uses the same
+  manager as SU.
+
+**Acceptance.**
+
+- Unit tests on analytic channels: a rank-1 channel selects NSS 1; a
+  well-conditioned diagonal channel at high SNR selects full rank. The choice
+  equals an exhaustive offline argmax of $S$.
+- A saturated UDP run on a fixed 4×4 CFR keeps a constant (NSS, MCS) equal to
+  the offline argmax and passes the model vs empirical PER check from 6.1.
+- `RATE_CONTROL=minstrel` reproduces the previous references byte-identically.
+
+**Files.** new rate manager files, both monoliths and their `.sh` runners,
+tests, docs.
+
+### 6.5 Per-transmitter adapter state, consistent CSI for the SU fallback
+
+**Problem.** The spectrum adapter keeps one SU precoder, one DL-MU state and
+one transmission snapshot, so only one AP per channel works (no OBSS). The
+scheduler's SU fallback uses MRT from perfect *current* CSI, while MU uses CSI
+at $t_\mathrm{csi}$, which favors SU whenever CSI is aged.
+
+**Scope.**
+
+- Key precoder, DL-MU state and transmission snapshot by transmitter node ID.
+  The existing single-transmitter API keeps working and maps to the AP that
+  installed it.
+- Compute the SU-fallback MRT from the CSI snapshot at $t_\mathrm{csi}$;
+  evaluate SINR on the transmission channel at $t_\mathrm{tx}$.
+
+**Acceptance.**
+
+- All single-AP references with current CSI are byte-identical.
+- A new test with two APs on one channel and independent MU states: each AP's
+  addressed receivers see that AP's precoder; overhearing uses the physical
+  channel of the actual transmitter.
+- An analytic aged-CSI test shows the expected MRT loss for the SU fallback.
+
+**Files.** `model/sionna-spectrum-propagation-loss-model.{h,cc}`, scheduler,
+tests, docs.
+
+### 6.6 Quantized MU feedback
+
+**Problem.** MU only supports perfect, unquantized channel feedback. In real
+802.11ax, quantization error of the compressed beamforming report causes the
+residual inter-user interference of ZF and caps the SINR at high MCS.
+
+**Scope (single-antenna stations, $N_c=1$).**
+
+- Implement `DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL` with the
+  existing Givens machinery: per subcarrier group the station reports the
+  direction $v_u[k]=h_u^H[k]/\lVert h_u[k]\rVert$ as $N_a=2(N_\mathrm{tx}-1)$
+  angles with the HE MU codebooks $(b_\phi,b_\psi)=(7,5)$ or $(9,7)$, grouping
+  $N_g\in\{4,16\}$, plus a quantized average SNR.
+- Feedback tone indices per bandwidth and $N_g$ come from IEEE 802.11ax and are
+  checked against an independent reference table committed under `data/`.
+- The AP reconstructs $\hat h_u[k]$ (group value held across the group) and
+  builds ZF/RZF from it; SINR always uses the true channel at
+  $t_\mathrm{tx}$.
+- With quantized feedback, `IDEAL_CSI` rate selection uses the AP's
+  reconstructed estimate, not the true channel. With `PERFECT_CHANNEL` nothing
+  changes.
+- Report the size $N_\mathrm{groups}\cdot\tfrac{N_a}{2}(b_\phi+b_\psi)$ plus the
+  SNR field per station, for use in 6.7. MU-exclusive per-tone delta SNR stays
+  out of scope.
+
+**Acceptance.**
+
+- Unquantized angles reproduce `PERFECT_CHANNEL` within 1e-10.
+- Bit-exact reference angle vectors for $N_\mathrm{tx}=2,4,8$, generated by an
+  independent NumPy script in `tools/`.
+- On frequency-selective reference channels, residual IUI does not increase
+  from (7,5) to (9,7), nor from $N_g=16$ to $N_g=4$.
+- The report size matches the formula for 20/40/80 MHz.
+- `PERFECT_CHANNEL` results are byte-identical.
+
+**Files.** `model/mimo-csi-feedback.{h,cc}`, `model/dl-mu-mimo-runtime.{h,cc}`,
+scheduler, new tool and reference data, tests, docs.
+
+### 6.7 Sounding airtime and sounding-driven CSI age
+
+**Problem.** Sounding costs no airtime, and the live Sionna provider only
+supports CSI at the transmission time, so CSI aging never occurs in
+Sionna-backed runs.
+
+**Scope.**
+
+- Configurable sounding interval $T_s$; $T_s=0$ keeps today's behavior.
+- Analytic duration of one sequence:
+  $T_\mathrm{sound}=T_\mathrm{NDPA}+T_\mathrm{NDP}+T_\mathrm{BFRP}+T_\mathrm{report}+3\,\mathrm{SIFS}$,
+  computed with native ns-3 PPDU durations. The NDP has one HE-LTF set for
+  $N_\mathrm{tx}$ streams; all reports travel in one HE TB PPDU with equal RU
+  shares at a configurable report MCS; report sizes come from 6.6.
+- The medium is occupied for $T_\mathrm{sound}$ at the first channel access
+  after each sounding instant. First step of the subphase: check whether the
+  native ns-3.40 trigger path can represent this without core changes, for
+  example a solicited HE TB PPDU whose UL length equals the report time.
+  **If it cannot, I stop and ask** whether to use a small core patch or analytic
+  airtime accounting that is reported separately.
+- CSI comes from the last completed sounding: the provider keeps the snapshot
+  taken at each sounding instant (bounded history), and a new timing mode uses
+  these event times instead of the fixed grid of `ResolveCsiTimestamp`.
+
+**Acceptance.**
+
+- $T_s=0$ reproduces the 6.6 results byte-identically.
+- $T_\mathrm{sound}$ matches an independent Python calculation for 2, 4 and 8
+  users at 20, 40 and 80 MHz within 1 µs.
+- In a saturated fixed-CFR UDP run, the measured sounding airtime share equals
+  $T_\mathrm{sound}/T_s$ within 1 % (in-simulation option only).
+- Every MU PPDU's CSI age equals its transmission time minus the last completed
+  sounding, and is never negative.
+
+**Files.** scheduler, provider factory, `model/mimo-csi-feedback.{h,cc}` or the
+runtime timing types, monolith option, tests, docs.
+
+### 6.8 SNR-aware MMSE precoder
+
+**Problem.** RZF runs on the unit-normalized CFR with a free $\alpha$. With
+unequal path losses, that is not the MMSE precoder.
+
+**Scope.** Add `DlMuMimoRuntimePrecoder::MMSE` with
+
+\[
+  \tilde W[k]=\bar H_\rho^H[k]\bigl(\bar H_\rho[k]\bar H_\rho^H[k]+U I\bigr)^{-1},
+  \qquad \bar H_\rho[k]=\mathrm{diag}\bigl(\sqrt{\rho_u}\bigr)\bar H[k],
+\]
+
+normalized to $\lVert W[k]\rVert_F^2=U$ as in model section 5.14. ZF and RZF
+stay unchanged.
+
+**Acceptance.**
+
+- For equal $\rho_u=\rho$ it equals RZF with $\alpha=U/\rho$ within 1e-12.
+- As $\rho\to\infty$ it converges to ZF; as $\rho\to0$ its columns align with
+  the matched filter.
+- It is deterministic, power-normalized and rejects the same invalid inputs as
+  ZF/RZF. A comparison against ZF and RZF on the reference channels is
+  documented, without claiming superiority.
+
+**Files.** `model/dl-mu-mimo-link-model.{h,cc}`, `model/dl-mu-mimo-runtime.{h,cc}`,
+tests, docs.
+
+### 6.9 Phase example and end-to-end comparison
+
+**Scope.**
+
+- New example `ns3_wifi_mumimo_realistic.cc`, CPU-only, on deterministic
+  frequency-selective channels or frozen Sionna CFR from `data/`, with 4 to 8
+  stations. It compares SU and MU with the same coding, GI and rate-selection
+  class; ZF and MMSE; perfect and quantized feedback; sounding off and on.
+- Machine-readable output, ExampleAsTest reference, model-document section with
+  the result table, PDF.
+
+**Acceptance.**
+
+- Each comparison changes one factor at a time, so spatial-multiplexing gain,
+  feedback loss and sounding cost are reported separately.
+- The model vs empirical PER check from 6.1 passes in every time-invariant
+  case; repeated runs are byte-identical.
+- All suites listed under "Rules" pass.
+
+---
+
+## Out of scope (later work)
+
+- UL MU-MIMO in the simulation runtime (trigger scheduler, BSRP/BSR, HE TB data).
+- Multi-antenna stations in MU (block diagonalization, NSS > 1 per user).
+- OFDMA mixed with MU-MIMO; RUs smaller than the full band.
+- Per-antenna power constraint.
+- EHT (802.11be) MU.
+- Receiver channel-estimation error; spatial covariance of external
+  interference.
+
+## Decisions reserved for the user
+
+- 6.1: whether to continue if the logged PSD does not confirm the suspected
+  cause.
+- 6.7: core patch or analytic accounting, if ns-3.40 cannot represent the
+  sounding sequence natively.
+- Any change to the `sionna-venv` environment, and any run on ai1.

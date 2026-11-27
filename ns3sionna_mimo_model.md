@@ -1,102 +1,100 @@
-# ns3sionna: MIMO-Abstraktionsmodell für IEEE 802.11ax/be
+# ns3sionna: MIMO-Abstraktionsmodell für IEEE 802.11ax
 
-Stand: 10. November 2026. Phasen 1–5 und die ns3sionna-MU-MIMO-Implementierung
-sind im vereinbarten Umfang abgeschlossen. R6 wurde nach erfolgreichem
-CPU-/RTX-3060-Vergleich vom Anwender abgenommen (Abschnitt 7.17).
-Frühere Offen-Vermerke dokumentieren historische Zwischenstände.
-R5 ergänzt getrennte physikalische Sounding-/Sendekanäle mit Bewegung und Doppler.
+Stand: 19. November 2026 · Arbeitszweig `feature/su-mimo-minimal` · Basis
+ns-3.40 und ns3sionna c896b858
 
-Arbeitszweig: feature/su-mimo-minimal
+Dieses Dokument beschreibt den **aktuellen** Modellvertrag: Datenfluss,
+Gleichungen, API, Prüfumfang, Grenzen und Ausführung. Datierte Zwischenstände
+stehen nicht mehr hier, sondern in den folgenden Dokumenten:
 
-Basis: ns-3.40, ns3sionna c896b858; Auftragsbasis 46d73fa; Sionna und Sionna RT 2.0.1
+- [Entwicklungs- und Validierungsprotokoll](doc/mimo-entwicklung-und-validierung.md):
+  Entwicklungsplan der Phasen 0–5 mit Abnahmekriterien und Erfüllungsvermerken
+  sowie alle datierten Validierungsläufe (die früheren Abschnitte 3 und 7).
+- [Phase-5-Messvertrag](doc/phase5-messvertrag.md): Kalibrier-, Studien-,
+  Cache-/IPC- und Reproduzierbarkeitswerkzeuge (der frühere Abschnitt 5.19).
+- [MU-MIMO-Verbesserungsplan](doc/mu-mimo-improvement-plan-2026-11-19.md):
+  geplante Phase 6.
 
-Aktueller HE-Default: parameterfreie Mittelung uncodierter BER nach dem Detektor
-(Abschnitt 5.20). EESM und der kalibrierte Pilot bleiben explizite Optionen.
+## 1. Ziel, Abgrenzung und aktueller Stand
 
-## 1. Ziel und Abgrenzung
+Sionna RT berechnet ausschließlich die komplexe, frequenzselektive
+Kanalübertragungsfunktion (CFR)
+$H[k]\in\mathbb{C}^{N_\mathrm{rx}\times N_\mathrm{tx}}$ je gerichteter
+Verbindung sowie deren skalaren Wideband-Pfadverlust. Precoding, Detektion,
+Post-Processing-SINR, Effective-SINR, PER, MU-Gruppierung und MU-Ratenwahl
+werden ausschließlich in ns-3 berechnet. Die Kopplung an `SpectrumWifiPhy`
+bleibt skalar: Nach der matrixwertigen Rechnung erhält jeder Empfänger eine
+äquivalente Empfangs-PSD, deren SINR ohne zusätzliche Interferenz genau der
+berechneten effektiven SINR entspricht (Abschnitt 5.8).
 
-Sionna RT berechnet die komplexe, frequenzselektive
-Kanalübertragungsmatrix. Die eigentliche Link-Abstraktion, also
-Post-Processing-SINR, Effective-SINR, MCS/PER und später die Auswahl von
-Precoding und MU-MIMO, wird ausschließlich in ns-3 ausgeführt.
+Datenfluss:
 
-Die Entwicklung erfolgt in kleinen, einzeln testbaren Schritten. Der aktuelle
-Stand umfasst die Unterphasen 1.1 bis 1.4 sowie die vollständigen Phasen 2,
-3 und 4: den numerischen SU-MIMO-Kern, konfigurierbare
-Sionna-Arrays, einen
-dimensionssicheren MIMO-Datenvertrag, explizit kalibrierbare
-802.11ax-EESM-/PER-Abbildung und die
-schmale Einkopplung in den SpectrumWifiPhy-Empfangspfad. SionnaMimoHelper legt
-den High-Level-API-Vertrag und dessen zentrale Validierung fest und wendet ihn
-nun konsistent auf Sionna-IPC, Phase-1-Linkabstraktion und SpectrumWifiPhy an.
-Der MCS-bezogene ApplyForHeMcs-Aufruf prüft Konfiguration und MCS vor jeder
-Zustandsänderung; nur explizit gewähltes EESM verlangt ein Beta. Das reproduzierbare Beispiel
-konfiguriert 1x1 und Vollrang-2x2 ausschließlich über SionnaMimoHelper und
-deckt mit dem deterministischen Kanalpfad SpectrumWifiPhy end-to-end ab.
-Integrationsnahe Negativläufe prüfen widersprüchliche NSS, nicht unterstützte
-Modi und eine CFR-/PHY-Dimensionsverletzung. Ein dimensionssicherer,
-benutzergegebener Precoder unterstützt nun frequenzflaches und
-frequenzselektives festes $W[k]$, einschließlich kontrollierter Streamauswahl
-mit $N_s < N_\mathrm{tx}$. Darauf aufbauend erzeugt ns-3 nun für den eindeutigen
-MISO-Fall aus perfekter CFR ein leistungsnormalisiertes Ein-Stream-MRT-$W[k]$.
-Für $N_\mathrm{tx}=1$ ist der bestehende Ein-Stream-MMSE-Pfad als äquivalente
-MRC-Kombination validiert. Die neue deterministische SVD-Fabrik wählt pro
-Subcarrier explizit die $N_s$ stärksten numerisch tragfähigen Eigenmoden und
-erzeugt bei gleicher Leistung oder optionaler räumlicher Wasserfüllung erneut
-ein festes $W[k]$. Rang, Singularwerte, Rauschleistung, Referenz-SNR, aktive
-Moden und Leistungsallokation bleiben vollständig sichtbar. Die neue
-semantische HE-/EHT-SU-Feedbackdarstellung komprimiert gleichleistungs-
-SVD-Precoder getrennt in Givens-Winkel, quantisiert sie deterministisch mit
-den groben 4/2- oder feinen 6/4-Bit-Codebooks und rekonstruiert daraus erneut
-ein auf den festen-$W[k]$-Vertrag normalisiertes Ergebnis. Bitumfang,
-Normierungskorrektur sowie phaseninvariante Richtungs- und Koeffizientenfehler
-werden ausgewiesen. MimoCsiAgingModel trennt $\hat{H}[k,t_\mathrm{csi}]$ von
-$H[k,t_\mathrm{tx}]$,
-bildet periodische Aktualisierung und Feedbackverzögerung explizit ab und
-liefert eine gerichtete, array-, modus- und zeitstempelabhängige
-Zustandsidentität. SionnaMimoHelper integriert nun festes Precoding, MRT, SVD,
-Wasserfüllung, quantisiertes Feedback und CSI-Alterung durch eine explizite,
-unveränderliche Precoderwahl. Apply führt das ausgewählte $W[k]$ ohne geänderte
-Semantik durch denselben festen SpectrumWifiPhy-Adapterpfad. Das neue
-CPU-End-to-End-Beispiel vergleicht Open Loop, festen 2x1-Precoder, MRT und SVD
-bei gleicher Gesamtleistung und gibt Konfiguration, Durchsatz, PER,
-Stream-SINR, Rang, Precodingnorm, Leistungsanteile, Feedbackdiagnostik und
-CSI-Alter maschinenlesbar aus.
-Der additive Mehrnutzer-Kanalvertrag ordnet nun gerichtete, zeitgleiche CFRs
-stabil nach Nutzer-ID, trägt die RX-Geometrie je Nutzer und übernimmt erst
-nach vollständiger Snapshotprüfung Einträge in den bestehenden Cache. Darauf
-wertet der neue native Downlink-MU-Kern einen festen gemeinsamen Precoder mit
-expliziter Spaltenzuordnung aus. Er erhält die gesamte AP-Sendeleistung,
-trennt gewünschte Leistung und Inter-User-Interferenz je Nutzer, Subcarrier und
-Stream und berechnet EESM sowie PER mit den nutzerspezifischen MCS- und
-Paketgrößenangaben. Die neue wertbasierte Precoderwahl erzeugt für genau einen
-Stream und eine Empfangsantenne je Nutzer aus gleichzeitiger perfekter CSI
-deterministisches ZF oder RZF mit explizitem Regularisierungsparameter. Beide
-Ergebnisse werden auf die gemeinsame Phase-4.2-Gesamtleistung normalisiert;
-überlastete und numerisch rangdefiziente Gruppen werden abgelehnt. Unterphase
-4.4 integriert diesen Zustand für HE-DL-MU-PPDUs in den Spectrumadapter,
-ordnet STA-ID, RU, MCS und NSS zu und begrenzt räumliche Interferenz auf
-dieselbe RU. Unterphase 4.5 bindet nun den Laufzeit-CSI-Zustand an die
-MultiUserScheduler-Ausgabe und ergänzt feste sowie korrelationsbasierte
-Gruppen. Unterphase 4.6 ergänzt die Helper-Installation, den konkreten Downlink-Scheduler und den
-deterministischen CPU-Vergleich. Unterphase 4.7 ergänzt den gemeinsamen
-Uplink-ZF-/MMSE-Numerikkern und nutzerweise PER. Unterphase 4.8 bindet reale
-HE-Basic-Trigger- und HE-TB-PHY-Metadaten an diesen Kern und berücksichtigt
-nur exakt gleichzeitig am AP empfangene Nutzer innerhalb derselben RU.
-Phase 5 ergänzt eine begrenzte Link-Level-Kalibrierung sowie reproduzierbare
-Kanal-, CSI- und Cache-/IPC-Studien. Deren Aussagen bleiben auf die geprüften
-Profile, Szenen und Backends beschränkt.
+    Sionna RT (Python-Server) --ZMQ/Protobuf--> SionnaPropagationCache
+        (MimoChannelMatrix, Wideband-Verlust)
+      --> SionnaSpectrumPropagationLossModel
+        (Precoding, Detektor, Effective-SINR, äquivalente PSD)
+      --> SpectrumWifiPhy / InterferenceHelper / ErrorRateModel
+
+Konfiguriert wird über `SionnaMimoHelper` (Abschnitt 6). Downlink-MU-MIMO
+installiert zusätzlich `SionnaMimoHelper::InstallDownlink` einen
+`MultiUserScheduler` am AP (Abschnitte 5.22 und 6.8).
+
+### 1.1 Funktionsumfang
+
+"E2E" bedeutet: im normalen ns-3-Simulationsablauf mit echten PPDUs nutzbar.
+"API" bedeutet: als wertbasierte Funktion oder Adapter vorhanden und getestet,
+aber nicht automatisch in den Simulationsablauf eingebunden.
+
+| Funktion | Stand | Abschnitt |
+| --- | --- | --- |
+| SISO (allgemeine BER-Abbildung oder explizit `LEGACY_SISO`) | E2E | 5.3, 5.8, 5.20 |
+| SU Open-Loop Spatial Multiplexing mit linearem MMSE | E2E | 5.1, 5.2 |
+| Festes Precoding $W[k]$, MRT, SVD, räumliche Wasserfüllung | E2E über Helper | 5.9–5.11 |
+| Quantisiertes HE-/EHT-SU-Feedback, CSI-Alterung | E2E mit explizit übergebener CSI, ohne Sounding | 5.12 |
+| DL MU-MIMO mit festem, ZF- oder RZF-Precoder | E2E über `InstallDownlink` | 5.13–5.16, 5.22 |
+| DL MU adaptive Gruppierung und ideale Ratenwahl | E2E, Default im MU-Performanzbeispiel | 5.22 |
+| UL MU-MIMO (gemeinsame ZF-/MMSE-Detektion, HE-TB) | API und Adapter, kein Trigger-Scheduler | 5.17, 5.18 |
+| Reziproker HE-Rückkanal | E2E, optional | 5.21 |
+| Effective-SINR: mittlere uncodierte BER (Default), EESM (explizit) | E2E | 5.6, 5.20 |
+| EHT-PPDUs | nicht unterstützt, werden abgelehnt | – |
+
+### 1.2 Zentrale Annahmen
+
+Diese Annahmen gelten für alle Ergebnisse des Modells; die vollständige Liste
+der Grenzen steht in Abschnitt 8.
+
+- Perfekte Kanalkenntnis am Empfänger, ideale Zeit- und Frequenzsynchronisation.
+- Downlink-MU verwendet die perfekte, unquantisierte CFR als Rückmeldung. Der
+  Live-Sionna-Provider des MU-Performanzbeispiels liefert nur CSI zum
+  Sendezeitpunkt; CSI-Alterung ist nur mit synthetischen Providern nutzbar.
+- Sounding (NDPA, NDP, Trigger, Beamforming-Berichte) belegt keine Sendezeit.
+- MU-Stationen besitzen eine Antenne und einen Stream; der MU-Scheduler nutzt
+  die Vollband-RU, BCC und HE-MCS 0–9.
+- Die ideale MU-Ratenwahl (`IDEAL_CSI`) kennt Kanal, Empfangsgewinn und
+  Fehlermodell der Empfänger.
+- Externe Interferenz wirkt skalar nach der Detektion.
+
+Ergebnisse des Downlink-MU-Pfads sind deshalb obere Schranken für reale
+802.11ax-Systeme.
 
 ## 2. Reproduzierbare Ausgangsbasis
 
-Die lokale Referenzplattform ist CPU-only:
+Referenzplattform, CPU-only:
 
 - Ubuntu 24.04, GCC 13.3, CMake 3.28
-- ns-3.40 mit Tests und Beispielen
-- ZeroMQ 4.3.5 und Protocol Buffers 3.21.12
-- Python 3.12.12, Sionna 2.0.1, Sionna RT 2.0.1 und NumPy 2.5.2
-- Mitsuba 3.8.0, Dr.Jit 1.3.1 und LLVM-Backend llvm_ad_mono_polarized
-- PyTorch 2.9.1+cpu; TensorFlow ist keine Laufzeitabhängigkeit mehr
+- ns-3.40 mit Tests und Beispielen sowie vier beim Konfigurieren angewendeten
+  Integrationspatches (Abschnitt 5.23)
+- ZeroMQ 4.3.5 und Protocol Buffers 3.21.12 (C++)
+- Python ab 3.11 mit den Pins aus `model/ns3sionna/requirements_cpuonly.txt`:
+  Sionna 2.2.0, Sionna RT 2.2.0, Mitsuba 3.9.1, Dr.Jit 1.5.0 und
+  PyTorch 2.9.1+cpu; das vollständige Lock steht in
+  `model/ns3sionna/requirements_cpu_ci.lock` (unter anderem NumPy 2.5.2).
+  TensorFlow ist keine Laufzeitabhängigkeit.
+- Mitsuba-Variante `llvm_ad_mono_polarized` auf CPU, optional
+  `cuda_ad_mono_polarized` (Backendvergleich R6)
+
+Die datierten Läufe im Protokoll nennen ihre jeweilige Umgebung; die Läufe bis
+Oktober 2026 verwendeten Sionna 2.0.1 und Mitsuba 3.8.0.
 
 Ohne explizite Arraykonfiguration verwendet der Server weiterhin exakt die
 bisherige 1x1-Sende- und Empfangsantenne. Die normalisierte SISO-CFR erfüllt
@@ -105,678 +103,27 @@ bisherige 1x1-Sende- und Empfangsantenne. Die normalisierte SISO-CFR erfüllt
   \frac{1}{N_\mathrm{sc}}\sum_k |h[k]|^2 = 1,
 \]
 
-während der Wideband-Pfadverlust separat in dB übertragen wird. Unterphase 1.2
-verallgemeinert diese Trennung auf alle Antennenpaare: $H[k]$ enthält
+während der Wideband-Pfadverlust separat in dB übertragen wird. Für MIMO gilt
+diese Trennung für alle Antennenpaare (Abschnitt 4.3): $H[k]$ enthält
 Small-Scale-Fading und der skalare Wideband-Verlust bestimmt die Referenz-SNR.
 
-## 3. Entwicklungsplan
+## 3. Entwicklungsstand
 
-### Phase 0: Baseline und Messvertrag
-
-1. Versionen und CPU-Ausführung reproduzierbar festhalten.
-2. Bestehende SISO-Import-, Unit- und Beispieltests ausführen.
-3. Einheiten, Antennenreihenfolge, CFR-Normalisierung und
-   Subcarrier-Reihenfolge als Datenvertrag festlegen.
-
-Abnahmekriterium: SISO-Verhalten bleibt unverändert und alle alten Tests laufen.
-
-### Phase 1: Belastbares SU-MIMO-Minimalmodell
-
-#### Unterphase 1.1: Numerischer Kern (implementiert)
-
-- CFR-Tensor $H[k]$ mit expliziten Dimensionen $N_\mathrm{sc}\times N_\mathrm{rx}\times N_\mathrm{tx}$.
-- Open-Loop Spatial Multiplexing, ein Stream je Sendeantenne.
-- Gleiche Gesamtleistungsaufteilung über $N_s=N_\mathrm{tx}$ Streams.
-- Perfekte CFR-Kenntnis am Empfänger und linearer MMSE-Detektor.
-- Post-MMSE-SINR pro Subcarrier und Stream.
-- Mutual-Information-basierte Kompression über Subcarrier.
-- Analytische Unit-Tests für SISO, orthogonale 2x2-Kanäle und
-  frequenzselektive Kanäle.
-
-Abnahmekriterium: analytische Werte werden mit einer Toleranz von 1e-10
-reproduziert.
-
-#### Unterphase 1.2: MIMO-Datenvertrag Sionna -> ns-3 (implementiert)
-
-- Antennendimensionen rückwärtskompatibel in message.proto ergänzen.
-- Flache Reihenfolge sc/rx/tx verbindlich festlegen.
-- Sionna-Arrays konfigurierbar machen und die CFR ohne Verlust der
-  Antennendimensionen serialisieren.
-- CacheEntry auf MimoChannelMatrix umstellen.
-- Python-Shape-Tests und C++-Deserialisierungstests hinzufügen.
-
-Abnahmekriterium: 1x1 ist binär/funktional kompatibel; synthetische 2x2-Werte
-kommen indexgenau in ns-3 an.
-
-#### Unterphase 1.3: 802.11ax-Link-Abstraktion (implementiert)
-
-- Referenz-SNR aus Sendeleistung, Wideband-Verlust, Bandbreite,
-  Rauschzahl und thermischem Rauschen berechnen.
-- Effektive SINR mit einer explizit kalibrierbaren EESM-Abbildung je MCS
-  bestimmen; ohne belegte Kalibrierung existieren bewusst keine Default-Betas.
-- Vorhandene ns-3 ErrorRateModel-Schnittstellen soweit möglich wiederverwenden.
-- SISO-Parität und AWGN-Kurven gegen ns-3 validieren.
-
-Abnahmekriterium: PER-vs-SNR-Kurven sind monoton, reproduzierbar und im
-SISO-Grenzfall deckungsgleich zur festgelegten Referenz. Alle Kriterien wurden
-mit den in Abschnitt 7 beschriebenen automatischen Tests erfüllt.
-
-#### Unterphase 1.4: WifiPhy-Integration und Beispiel (implementiert)
-
-- Nur den schmalsten notwendigen Empfangspfad in SpectrumWifiPhy anbinden.
-- NSS aus WifiTxVector verwenden und ungültige Antennenkonfigurationen früh
-  ablehnen.
-- Beispiel ns3_wifi_sumimo_minimal.cc mit 1x1/2x2-Vergleich anlegen.
-- Durchsatz, PER, Stream-SINR und Kanalrang ausgeben.
-
-Abnahmekriterium: 2x2 gewinnt auf gut konditionierten Kanälen und kollabiert
-auf Rang-1-Kanälen nachvollziehbar gegen 1x1.
-Die automatisierten Ergebnisse in Abschnitt 7 erfüllen dieses Kriterium.
-
-### Phase 2: High-Level-API
-
-Geplant ist ein SionnaMimoHelper, der mindestens folgende Aspekte gemeinsam
-konfiguriert:
-
-- Arraygeometrie: Zeilen, Spalten, Elementabstand und Polarisation
-- Ausrichtung: Azimut, Elevation und Rollwinkel
-- Betriebsart: SISO, SU-MIMO Spatial Multiplexing, SU-Beamforming, MU-MIMO
-- Zahl der TX-/RX-Antennen, maximale NSS und Empfängertyp
-- Kanalnormalisierung, Rauschzahl und Effective-SINR-Modell
-
-Die API validiert Wi-Fi-, Sionna- und Abstraktionsparameter zentral, sodass
-Beispiele keine internen Objekte manuell verdrahten müssen.
-
-Phase 2 wird in drei Unterphasen nach API-Vertrag, interner Integration und
-Benutzbarkeit getrennt. Damit bleiben API-Entscheidungen ohne Änderung des
-PHY-Verhaltens prüfbar, während Kompatibilitäts- und End-to-End-Regressionen
-den nachfolgenden Integrationsschritten eindeutig zugeordnet werden können.
-
-#### Unterphase 2.1: API-Vertrag (implementiert)
-
-- SionnaMimoHelper sowie Konfigurationstypen, dokumentierte Defaults und
-  unterstützte Betriebsarten definieren.
-- Arraygeometrie, knotenspezifische Ausrichtung, TX-/RX-Antennenzahlen,
-  maximale NSS, Empfängertyp, Kanalnormalisierung, Rauschzahl und
-  Effective-SINR-Modell in einem konsistenten Vertrag zusammenführen.
-- Zentrale Validierung für vollständige, endliche und untereinander
-  konsistente Parameter bereitstellen.
-- In Phase 2 nur SISO und SU-MIMO Spatial Multiplexing als funktionale Modi
-  unterstützen. Beamforming und MU-MIMO werden entweder noch nicht angeboten
-  oder brechen, falls sie für API-Stabilität bereits repräsentiert werden,
-  eindeutig als nicht unterstützt ab.
-- Reine API-Unit-Tests für Defaults sowie gültige und ungültige
-  Konfigurationen hinzufügen, ohne das bestehende PHY-Verhalten zu ändern.
-
-Abnahmekriterium: Der API-Vertrag ist unabhängig von einer Simulation
-testbar, rückwärtskompatible Defaults sind festgeschrieben und kein Modus aus
-Phase 3 oder 4 erscheint fälschlich funktionsfähig.
-
-#### Unterphase 2.2: Integration (implementiert)
-
-- SionnaMimoHelper mit den vorhandenen Phase-1-Komponenten für Kanal,
-  Link Budget, MMSE, EESM und SpectrumWifiPhy verbinden.
-- Knotenbezogene Arraygeometrie und Ausrichtung über den Sionna-IPC- und
-  Serverpfad anwenden.
-- Antennenzahlen, maximale Spatial Streams, Rauschzahl, Empfängertyp,
-  Normalisierung und Effective-SINR-Konfiguration konsistent an die
-  beteiligten ns-3-Objekte weiterreichen.
-- Den bisherigen SionnaHelper-Pfad und die globalen 1x1-Defaults unverändert
-  nutzbar halten.
-- Integrationstests ergänzen, welche manuelle Phase-1-Konfiguration und
-  Helper-Konfiguration für 1x1 und 2x2 vergleichen.
-
-Abnahmekriterium: Äquivalente manuelle und High-Level-Konfigurationen liefern
-dieselben Phase-1-Ergebnisse; bestehende 1x1-Beispiele und Tests bleiben
-unverändert erfolgreich.
-
-#### Unterphase 2.3: Benutzbarkeit und Validierung (implementiert)
-
-- Minimale 1x1- und 2x2-Beispiele ausschließlich über die High-Level-API
-  anlegen.
-- Integrationsnahe Negativtests für widersprüchliche Laufzeitparameter und
-  Fehlerweitergabe vom Helper bis zum PHY ergänzen.
-- End-to-End-Tests vom Helper über Sionna beziehungsweise den
-  deterministischen Kanalpfad bis SpectrumWifiPhy ausführen.
-- API, Defaults, unterstützte Modi, Fehlermeldungen und Migration von der
-  manuellen Konfiguration dokumentieren.
-
-Abnahmekriterium: Die 1x1-/2x2-Beispiele laufen ohne manuelle Verdrahtung
-interner Objekte, ungültige Konfigurationen brechen früh und eindeutig ab und
-Dokumentation sowie PDF beschreiben den abgeschlossenen Stand von Phase 2.
-Die helperbasierten End-to-End- und Laufzeit-Negativtests in Abschnitt 7
-erfüllen dieses Kriterium.
-
-### Phase 3: SU-MIMO mit Precoding und Beamforming
-
-Sionna liefert weiterhin ausschließlich die komplexe CFR $H[k]$. Auswahl und
-Anwendung des Precoding $W[k]$, Streamauswahl, Leistungsaufteilung und
-CSI-Zeitbezug bleiben vollständig in ns-3. Die bestehende skalare Grenze zu
-SpectrumWifiPhy bleibt erhalten: Erst nach der matrixwertigen Kanal-,
-Precoding- und Detektorberechnung wird auf eine Effective-SINR beziehungsweise
-äquivalente Empfangs-PSD komprimiert.
-
-Phase 3 ist inhaltlich größer als Phase 1 oder Phase 2 jeweils für sich: Sie
-erweitert gleichzeitig Datenvertrag, numerischen Kern, High-Level-API und
-PHY-Integration und führt zusätzlich rückgemeldete sowie zeitabhängige CSI
-ein. Die folgenden fünf Unterphasen beschreiben deshalb vertikale,
-abnehmbare Funktionen; die einzelnen Aufzählungspunkte bleiben interne
-Implementierungsschritte. Unterphasen 3.1 bis 3.3 bilden den idealen
-Perfect-CSI-Kern, Unterphase 3.4 ist der eigene Realismus- und
-Standardisierungsblock und Unterphase 3.5 schließt die Phase end-to-end ab.
-
-#### Unterphase 3.1: Festes Precoding als vollständige Grundlage (implementiert)
-
-- Einen dimensionssicheren Vertrag für
-  $W[k]\in\mathbb{C}^{N_\mathrm{tx}\times N_s}$ mit verbindlicher sc/tx/stream-Reihenfolge
-  definieren; frequenzflache Matrizen werden explizit auf alle Subcarrier
-  abgebildet.
-- Das Signalmodell auf
-  $y[k]=\sqrt{P/N_s}\,H[k]W[k]x[k]+n[k]$ verallgemeinern und den bestehenden
-  MMSE-Kern auf den effektiven Kanal $H_\mathrm{eff}[k]=H[k]W[k]$ anwenden.
-- $N_s$ unabhängig von $N_\mathrm{tx}$ im Bereich $1\leq N_s\leq\min(N_\mathrm{tx},N_\mathrm{rx})$ führen.
-- Die Leistungsnormierung $\Vert W[k]\Vert_F^2=N_s$ festlegen, sodass $P$ weiterhin die
-  gesamte Sendeleistung bezeichnet und kein unbeabsichtigter Precoding-Gewinn
-  entsteht.
-- Analytische Tests für SISO, Identitäts-Precoding, Streamauswahl,
-  komplexwertige feste Matrizen und Dimensions-/Normierungsfehler ergänzen.
-
-Numerisches Zwischenkriterium: $W[k]=I$ reproduziert den Phase-1-Kern
-innerhalb 1e-10;
-synthetische $H[k]W[k]$-Referenzen liefern indexgenau dieselben
-Post-MMSE-SINRs und die Gesamtleistung bleibt invariant.
-
-Integrationsschritte innerhalb derselben Unterphase:
-
-- Benutzergegebenes frequenzflaches und frequenzselektives $W[k]$ durch
-  SionnaMimoHelper, Link-Abstraktion und SpectrumWifiPhy-Adapter führen.
-- WifiTxVector::GetNss an die Spaltenzahl von $W[k]$ statt weiterhin zwingend
-  an $N_\mathrm{tx}$ koppeln und $N_s < N_\mathrm{tx}$ erstmals kontrolliert zulassen.
-- Subcarrierzahl, Antennenmaße, NSS, endliche Koeffizienten und
-  Leistungsnormierung vor jeder Zustandsänderung zentral validieren.
-- Ohne explizites Precoding den bisherigen SISO-/Open-Loop-Pfad byte- und
-  funktional kompatibel halten.
-- API-, Adapter- und End-to-End-Tests für 1x1, 2x2-Identität sowie
-  $N_\mathrm{tx}=2$, $N_\mathrm{rx}=2$, $N_s=1$ ergänzen.
-
-Abnahmekriterium: Manuell und über SionnaMimoHelper konfiguriertes festes
-$W[k]$ liefern dieselben SINR-, EESM- und PER-Ergebnisse; alle Phase-2-Tests
-bleiben unverändert erfolgreich. Die analytischen, Adapter- und
-SpectrumWifiPhy-End-to-End-Ergebnisse in Abschnitt 7 erfüllen dieses
-Kriterium.
-
-#### Unterphase 3.2: Ein-Stream-MRT/MRC (implementiert)
-
-- MRT für den eindeutig definierten MISO-Fall $N_\mathrm{rx}=1$ aus perfekter CFR
-  berechnen und auf Einheitsnorm normieren.
-- Für $N_\mathrm{tx}=1$ die bestehende Ein-Stream-MMSE-Lösung als äquivalente
-  MRC-Kombination ausweisen und validieren.
-- Den allgemeinen Fall $N_\mathrm{tx}>1$ und $N_\mathrm{rx}>1$ nicht mehrdeutig als MRT/MRC
-  bezeichnen; dessen optimale Ein-Stream-Lösung gehört zur SVD-Unterphase.
-- Analytische MISO-/SIMO-Kanäle, gemeinsame Phasendrehung, Nullkanal und
-  erwarteten Arraygewinn testen.
-
-Abnahmekriterium: MRT/MRC erreicht auf analytischen Ein-Stream-Kanälen die
-Post-Combining-SNR $\rho\Vert h\Vert_2^2$, bleibt leistungsnormalisiert und fällt im
-1x1-Grenzfall exakt auf das bestehende Ergebnis zurück. Der analytische
-MRT-/MRC-Test in Abschnitt 7 erfüllt dieses Kriterium einschließlich
-Phaseninvarianz und eindeutiger Ablehnung der Null- und allgemeinen
-MIMO-Fälle.
-
-#### Unterphase 3.3: SVD-Precoding und Leistungsallokation (implementiert)
-
-- Pro Subcarrier $H[k]=U[k]\Sigma[k]V^H[k]$ zerlegen und die $N_s$ stärksten
-  rechten Singulärvektoren bei zunächst gleicher Streamleistung als $W[k]$
-  verwenden.
-- $N_s$ explizit wählen und gegen Antennenzahlen sowie einen dokumentierten
-  numerischen Rangschwellwert validieren.
-- Sortierung, Vorzeichen-/Phasenkonvention und Verhalten bei gleichen
-  Singularwerten deterministisch festlegen.
-- Diagonale, unitär gedrehte, frequenzselektive und rangdefiziente
-  Referenzkanäle gegen analytische Eigenmode-SINRs testen.
-
-Zwischenkriterium für SVD und Streamauswahl: Die Eigenmode-SINRs stimmen
-innerhalb 1e-10 mit
-den Singularwertreferenzen überein; Rangverlust wird durch eine explizite
-Streamwahl behandelt und nicht durch versteckte Regularisierung kaschiert.
-
-Optionale Leistungsallokation innerhalb derselben Unterphase:
-
-- Gleiche Leistung als reproduzierbaren Standard beibehalten und
-  Wasserfüllung als explizit auswählbare Forschungsoption ergänzen.
-- Den Umfang zunächst auf räumliche SVD-Moden je Subcarrier begrenzen, damit
-  spektrale Maske und Gesamtleistung pro Subcarrier unverändert bleiben.
-- Rauschleistung, Referenz-SNR, aktive Moden und die Summe der zugewiesenen
-  Leistung vollständig ausgeben und validieren.
-- Analytische Zwei-Moden-Fälle unterhalb und oberhalb der Aktivierungsschwelle
-  sowie Leistungserhaltung und KKT-Bedingungen testen.
-
-Abnahmekriterium der optionalen Erweiterung: Die Leistungsanteile sind
-endlich, nicht negativ und
-summieren sich exakt zur vorgegebenen Gesamtleistung; Wasserfüllung erreicht
-auf den Referenzkanälen mindestens die ideale Rate der geprüften
-Gleichleistungsreferenz, ohne Sendeleistung zu erzeugen.
-
-#### Unterphase 3.4: Quantisierte Rückmeldung und veraltete CSI (implementiert)
-
-- Vor der Implementierung das konkret unterstützte HE-/EHT-Feedbackformat,
-  Winkel-/Codebookdarstellung, Bitbreiten und Rekonstruktionsreihenfolge
-  verbindlich dokumentieren; nicht unterstützte Standardvarianten klar
-  abgrenzen.
-- Ideales SVD-Precoding, Quantisierung und Rekonstruktion als getrennte,
-  einzeln testbare Schritte modellieren.
-- Quantisiertes $W[k]$ erneut leistungsnormalisieren und Feedbackumfang sowie
-  Quantisierungsfehler als Diagnosegrößen bereitstellen.
-- Bekannte Vektoren, Grenzwinkel, minimale/maximale Quantisierung und den
-  unquantisierten Grenzfall testen.
-
-Zwischenkriterium für die Quantisierung: Bitgenaue Referenzvektoren werden
-deterministisch
-rekonstruiert, die Precoder bleiben leistungsnormalisiert und feinere
-Quantisierung verschlechtert die Referenzmetrik auf den Testkanälen nicht.
-
-CSI-Alterung innerhalb derselben Unterphase:
-
-- Die zur Precoderwahl verwendete Schätzung
-  $\hat{H}[k,t_\mathrm{csi}]$ strikt von der bei der Paketübertragung wirksamen
-  CFR $H[k,t_\mathrm{tx}]$ trennen.
-- CSI-Alter, Aktualisierungsintervall und Feedbackverzögerung explizit und
-  reproduzierbar konfigurieren; perfektes aktuelles CSI bleibt der
-  Nullalter-Grenzfall.
-- Richtung, Arraykonfiguration, Precodingmodus und CSI-Zeitstempel in Cache-
-  beziehungsweise Zustandsidentität berücksichtigen.
-- Statische Kanäle, kontrollierte Phasen-/Subraumrotationen und wiederholte
-  Läufe mit identischen Seeds testen.
-
-Abnahmekriterium: CSI-Alter null reproduziert das ideale Precoding exakt;
-kontrolliert veraltete Schätzungen werden nachweislich nur zur Wahl von W
-verwendet, während SINR und PER stets mit dem aktuellen H berechnet werden.
-Die bitgenauen Quantisierungs-, Leistungs-, Timing-, Subraum-, SINR- und
-PER-Regressionen in Abschnitt 7 erfüllen dieses Kriterium für den in
-Abschnitt 5.12 abgegrenzten SU-Feedbackumfang.
-
-#### Unterphase 3.5: Benutzbarkeit und Phasenvalidierung (implementiert)
-
-- SionnaMimoHelper erst nach erfolgreicher Implementierung die jeweiligen
-  Beamforming-/Precodingmodi als unterstützt melden lassen.
-- Das Beispiel ns3_wifi_sumimo_precoding.cc anlegen und Open-Loop, festes
-  Precoding, MRT sowie SVD bei gleicher Gesamtleistung vergleichen;
-  Wasserfüllung, Quantisierung und CSI-Alter werden als explizite Optionen
-  zugeschaltet.
-- Durchsatz, PER, Stream-SINR, Kanalrang, Precodingnorm, Leistungsanteile und
-  CSI-Alter maschinenlesbar ausgeben.
-- Negative Konfigurationstests und vollständige CPU-End-to-End-Regressionen
-  ergänzen sowie API-Migration und Modellgrenzen dokumentieren.
-
-Abnahmekriterium: Die Beispiele benötigen keine manuelle Verdrahtung interner
-Objekte, analytisch überlegene Precoder zeigen den erwarteten Gewinn ohne
-zusätzliche Sendeleistung, ungültige Konfigurationen brechen früh ab und alle
-Phase-1-/2-Regressionen bleiben erfolgreich.
-
-Dieses Kriterium ist erfüllt: Der Helper meldet SU_BEAMFORMING erst mit dieser
-Integration als unterstützt, das neue Vergleichsbeispiel verwendet nur die
-öffentliche High-Level-Konfiguration und SelectPrecoding, alle vier Modi
-halten dieselbe Gesamtleistungsdefinition ein, ungültige Kombinationen
-brechen vor Zustandsänderungen ab und die CPU-Regressionen in Abschnitt 7
-decken die alten sowie die neuen Pfade ab.
-
-### Phase 4: MU-MIMO
-
-Sionna liefert auch in Phase 4 ausschließlich gerichtete komplexe CFRs
-\(H_u[k]\) für die einzelnen Verbindungen. Gemeinsame Nutzerwahl, Precoding,
-Leistungsaufteilung, Inter-User-Interferenz, Scheduling, Empfängermodell und
-PER-Abbildung bleiben vollständig in ns-3. Eine MU-Übertragung darf nur
-Kanäle aus einem konsistenten gemeinsamen Zeitschnappschuss verwenden.
-
-Phase 4 ist größer als die vorherigen Einzelphasen. Insbesondere sind
-Downlink und Uplink nicht symmetrisch: Im Downlink sendet ein AP mit einem
-gemeinsamen Precoder, während im Uplink mehrere unabhängige Sender am AP
-gemeinsam detektiert werden. Die Phase wird daher in acht vertikale
-Unterphasen geteilt. Die Unterphasen 4.1 bis 4.6 liefern zuerst einen
-vollständig nutzbaren Downlink-MU-MIMO-Pfad; 4.7 und 4.8 ergänzen danach den
-Uplink, ohne den Abschluss des Downlink-Pfads zu blockieren.
-
-#### Unterphase 4.1: Mehrnutzer-Kanalschnappschuss und Identität (implementiert)
-
-- Einen dimensionssicheren Vertrag für gerichtete CFRs
-  \(\{H_u[k]\}_{u=1}^{U}\) mit stabiler Nutzer-ID, Sender, Empfänger,
-  Richtung und gemeinsamem CSI-Zeitstempel definieren.
-- Subcarrierzahl, Frequenzraster, Normalisierung und die Trennung zwischen
-  CFR und skalarem Wideband-Pfadverlust über alle Nutzer konsistent halten.
-- Unterschiedliche Empfangsarraygeometrien und Antennenzahlen je Nutzer
-  repräsentieren; die bisherige gemeinsame RX-Geometrie darf nicht
-  stillschweigend auf alle Stationen übertragen werden.
-- Vorhandene gebündelte Sionna-Anfragen und Cachepfade soweit möglich
-  wiederverwenden und gemischte Zeitstempel, doppelte Nutzer, inkonsistente
-  Dimensionen oder Richtungen vor jeder Zustandsänderung ablehnen.
-- Python- und C++-Vertragstests für Nutzerreihenfolge, Serialisierung,
-  Tensorindizes, heterogene RX-Dimensionen und Zeitidentität ergänzen.
-
-Abnahmekriterium: Synthetische Mehrnutzer-CFRs kommen unabhängig von ihrer
-Eingabereihenfolge nutzer- und indexgenau in ns-3 an; jeder inkonsistente
-Schnappschuss wird früh abgelehnt und alle bisherigen SU-Verträge bleiben
-unverändert erfolgreich.
-
-Dieses Kriterium ist erfüllt: Die vorhandene `ChannelState`-/`RxNodeInfo`-
-Bündelung trägt eine additive `UserChannelIdentity`; Python und C++ prüfen den
-gesamten Schnappschuss vor Verwendung, C++ sortiert nach stabiler Nutzer-ID
-und der Cache übernimmt erst danach alle Links gemeinsam. Die neuen
-synthetischen Verträge decken heterogene RX-Arrays ab. Sämtliche Phase-1- bis
-Phase-3-SU-Regressionen bleiben bestanden; Unterphase 4.2 wurde nicht
-vorweggenommen.
-
-#### Unterphase 4.2: Festes Downlink-MU-Precoding und Interferenzmodell (implementiert)
-
-- Einen festen gemeinsamen Precoder
-
-  \[
-    W[k] = \left[W_1[k],\ldots,W_U[k]\right]
-  \]
-
-  mit expliziter Zuordnung seiner Spalten zu Nutzer und Stream definieren.
-- Die Phase-3-Leistungskonvention auf die Gesamtzahl
-  \(N_{s,\mathrm{ges}}\) aller gleichzeitig gesendeten Streams erweitern:
-  \(\Vert W[k]\Vert_F^2=N_{s,\mathrm{ges}}\), sodass \(P\) weiterhin die
-  gesamte AP-Sendeleistung bezeichnet. Jede abweichende Nutzer- oder
-  Streamgewichtung muss explizit sein und in Summe dieselbe Gesamtleistung
-  erhalten.
-- Für jeden Nutzer gewünschten Anteil und Inter-User-Interferenz getrennt
-  berechnen:
-
-  \[
-    y_u[k] = H_u[k]W_u[k]x_u[k]
-      + \sum_{v\ne u} H_u[k]W_v[k]x_v[k] + n_u[k].
-  \]
-
-- Den bestehenden linearen Empfänger mit der vollständigen
-  Interferenzkovarianz auswerten und gewünschte Leistung,
-  Interferenzleistung sowie Post-Processing-SINR je Nutzer, Subcarrier und
-  Stream ausgeben.
-- EESM und PER anschließend separat mit dem MCS und der Paketgröße des
-  jeweiligen Nutzers bestimmen.
-
-Abnahmekriterium: Ein einzelner Nutzer reproduziert Phase 3 innerhalb
-\(10^{-10}\); orthogonale Nutzer erzeugen keine Inter-User-Interferenz,
-korrelierte Referenzkanäle liefern die analytische Interferenz und die
-Gesamtsendeleistung bleibt invariant.
-
-Dieses Kriterium ist erfüllt: `DlMuMimoPrecodingMatrix` ordnet jede
-Spalte des unveränderten Phase-3-Precoders explizit einem Nutzer und lokalen
-Stream zu. `DlMuMimoLinkModel` wertet die vollständige Empfangskovarianz
-aus und weist gewünschte Leistung, Inter-User-Interferenz und SINR getrennt
-aus. `HeDlMuMimoLinkAbstraction` wendet den bestehenden EESM- und
-ErrorRateModel-Vertrag anschließend nutzerweise an. Analytische native Tests
-erfüllen alle vier Invarianten; Unterphase 4.3 wurde nicht vorweggenommen.
-
-#### Unterphase 4.3: Ideales Downlink-ZF und regularisiertes ZF (implementiert)
-
-- Zunächst den eindeutigen Minimalfall mit einem Stream je Nutzer und
-  perfekter gleichzeitiger CSI implementieren.
-- ZF aus dem gestapelten Mehrnutzerkanal und RZF mit explizit
-  konfigurierbarem Regularisierungsparameter berechnen; es gibt keinen
-  versteckten Regularisierungsdefault.
-- Rangschwelle, Nutzerreihenfolge, Pseudoinverse und deterministische
-  Behandlung gleicher beziehungsweise nahezu gleicher Singulärwerte
-  dokumentieren.
-- Den gemeinsamen Precoder nach jeder Auswahl auf die Konvention aus
-  Unterphase 4.2 normalisieren und überlastete oder rangdefiziente
-  Nutzergruppen eindeutig ablehnen beziehungsweise als nicht planbar melden.
-- Orthogonale, korrelierte, überlastete und rangdefiziente analytische
-  Referenzkanäle testen.
-
-Abnahmekriterium: ZF unterdrückt auf vollrangigen Referenzkanälen die
-Inter-User-Interferenz innerhalb der numerischen Toleranz; RZF bleibt auf
-schlecht konditionierten Kanälen endlich, deterministisch und
-leistungsnormalisiert. Mehrere Streams je Nutzer werden erst nach einem
-explizit dokumentierten Blockdiagonalisierungs- oder gemeinsamen
-Transceiververtrag freigeschaltet und bis dahin klar abgelehnt.
-
-Dieses Kriterium ist erfüllt: `DlMuMimoPrecodingMatrix::ZeroForcing` bildet
-die Moore-Penrose-Pseudoinverse des nach stabiler Nutzer-ID gestapelten
-Einantennenkanals; `RegularizedZeroForcing` verwendet ausschließlich das
-explizit übergebene positive RZF-$\alpha$. Beide Fabriken prüfen den
-vollständigen Phase-4.1-Snapshot und die Ein-Stream-Zuordnung vor Konstruktion,
-lehnen Überlast und Rangverlust ab und skalieren erst das fertige Ergebnis auf
-die Phase-4.2-Gesamtleistung. Die schnellen nativen Referenzfälle in
-Abschnitt 7.5 erfüllen das Abnahmekriterium.
-
-#### Unterphase 4.4: HE-Downlink-MU-PHY-Integration (korrigiert und validiert)
-
-- Den gemeinsamen MU-Zustand in den schmalsten geeigneten
-  SpectrumWifiPhy-Pfad für `WIFI_PREAMBLE_HE_MU` einkoppeln.
-- Die vorhandenen STA-ID-, RU-, MCS- und NSS-Angaben aus
-  `WifiTxVector::HeMuUserInfoMap` verwenden, anstatt parallele
-  Wi-Fi-Metadaten im Sionna-Modul einzuführen.
-- Inter-User-Interferenz nur zwischen räumlich gemultiplexten Nutzern
-  innerhalb derselben RU berücksichtigen; verschiedene RUs bleiben
-  orthogonal.
-- Für jeden Empfänger erst nach der matrixwertigen MU-Berechnung auf dessen
-  skalare äquivalente Empfangs-PSD komprimieren. Pfadverlust, AP-Sendeleistung,
-  Rauschen und Empfangsgewinn dürfen dabei jeweils genau einmal eingehen.
-- Positive und negative Adaptertests für Nutzer-/STA-ID-Zuordnung, RU, NSS,
-  Antennendimensionen und unbekannte Empfänger ergänzen.
-
-Abnahmekriterium: Ein echter HE-DL-MU-PPDU liefert je adressiertem Empfänger
-die analytisch erwartete SINR und PER; nicht adressierte oder inkonsistente
-Empfänger verändern keinen MU-Zustand. Der bestehende SU-Pfad bleibt
-bit- und funktionskompatibel. EHT bleibt bis zu einer expliziten
-EHT-Link-/PER-Abstraktion als nicht unterstützt gekennzeichnet.
-
-Die erste Implementierung vom 3. September prüfte die direkte
-PPDU-/Adapterverdrahtung. Der Review vom 5. September zeigte Fehler in der
-RU-Frequenzauswahl, RU-Leistungsnormierung, gemeinsamen Präambel und Behandlung
-mithörender Stationen. Die Korrektur ergänzt explizite belegte Tonindizes,
-gruppenweise Leistungsnormierung und getrennte Nicht-HE-/Nutzdatenpfade.
-Die neuen numerischen und echten Kanal-/PHY-Empfangstests sowie der tatsächliche
-Validierungsstand stehen in Abschnitt 7.9. Der genaue Arbeitsplan steht in
-`doc/mu-mimo-4.4-improvement-plan-2026-09-07.md`.
-
-#### Unterphase 4.5: Laufzeit-CSI und Scheduler-Schnittstelle (implementiert)
-
-- Einen gerichteten, zeitgestempelten CSI- und Precoderzustand pro AP,
-  Nutzergruppe, RU und Übertragungsrichtung verwalten; veraltete oder für eine
-  andere Gruppe erzeugte Zustände dürfen nicht wiederverwendet werden.
-- An die vorhandene ns-3-`MultiUserScheduler`-Schnittstelle anbinden und
-  zunächst deterministische Nutzergruppen sowie RU-/NSS-Zuordnungen
-  unterstützen.
-- Danach eine explizit auswählbare korrelationsbasierte Gruppierung ergänzen,
-  welche unbelegbare Gruppen verwirft und ihre Auswahlmetrik ausgibt.
-- CSI-Aktualisierungsintervall, Feedbackverzögerung und den tatsächlichen
-  Sendezeitpunkt aus Phase 3 übernehmen. Quantisierte MU-Rückmeldung erhält
-  einen eigenen Vertrag; ein rekonstruierter SU-Precoder darf nicht
-  stillschweigend als vollständige MU-Kanalschätzung behandelt werden.
-- Wiederholte Läufe mit identischen Seeds sowie kontrollierte Änderungen von
-  Nutzerreihenfolge, Korrelation und CSI-Alter testen.
-
-Abnahmekriterium: Scheduler und PHY verwenden nachweislich denselben
-gerichteten Kanalschnappschuss; unpassende oder veraltete Zustände werden
-erkannt und identische Eingaben erzeugen exakt dieselbe Nutzergruppe,
-RU-/NSS-Zuordnung und denselben Precoder.
-
-Dieses Kriterium ist erfüllt: DlMuMimoRuntime übernimmt Kandidaten und
-RU-/NSS-Metadaten direkt aus MultiUserScheduler::DlMuInfo, bindet STA-IDs
-explizit an stabile Kanalnutzer und liefert eine deterministische feste oder
-korrelationsbasierte Gruppenauswahl. Erst wenn der Scheduler genau diese
-Auswahl für denselben Sendezeitpunkt ausgibt, installiert Install den
-unveränderten Snapshot und ZF-/RZF-Precoder im Phase-4.4-Adapter. Falsche,
-veraltete, anders gerichtete oder nicht unterstützte Zustände werden vor
-jeder Änderung abgelehnt. Unterphase 4.6 verwendet den getrennten Übertragungsschnappschuss und ersetzt den CSI-Zustand dabei nicht.
-
-#### Unterphase 4.6: Downlink-Benutzbarkeit und Phasenvalidierung (implementiert)
-
-- `SionnaMimoHelper` den Modus `MU_MIMO` erst nach erfolgreicher
-  End-to-End-Integration als unterstützt melden lassen.
-- Das Beispiel `ns3_wifi_mumimo.cc` anlegen und SU-Round-Robin, festes
-  MU-Precoding, MU-ZF und MU-RZF bei gleicher Gesamtleistung und vergleichbarer
-  Sendezeit gegenüberstellen.
-- Orthogonale und stark korrelierte Nutzergruppen sowie aktuelles und
-  veraltetes CSI vergleichen.
-- Pro Nutzer Durchsatz, PER, Stream-SINR, gewünschte Leistung,
-  Inter-User-Interferenz, RU, NSS und CSI-Alter sowie für die Gruppe Rang,
-  Precodingnorm, Gesamtleistung und Fairness maschinenlesbar ausgeben.
-- Vollständige CPU-End-to-End- und Negativtests sowie alle Regressionen der
-  Phasen 1 bis 3 ausführen.
-
-Abnahmekriterium: MU-ZF erzielt bei ausreichend unkorrelierten Nutzern den
-erwarteten gleichzeitigen Übertragungsgewinn gegenüber SU-Round-Robin, ohne
-zusätzliche AP-Sendeleistung zu erzeugen; bei hoher Korrelation verschlechtert
-sich das Ergebnis nachvollziehbar oder die Gruppe wird abgelehnt. Beispiele
-benötigen keine manuelle Verdrahtung interner Objekte.
-
-Dieses Kriterium ist erfüllt: `InstallDownlink` übernimmt einen AP, stabile
-Nutzerbindungen, Spectrumadapter und einen zeitabhängigen Snapshotanbieter in
-ein AP-eigenes `MultiUserScheduler`-Objekt. Die Installation verlangt zwei bis
-acht AP-Sendeantennen, eine Empfangsantenne und NSS eins je Station, eine
-explizite MU-Laufzeitkonfiguration sowie ein EESM-Beta für den verwendeten MCS.
-Am tatsächlichen `PhyTxPsduBegin`-Zeitpunkt wählt sie CSI erneut, behält die
-ausgegebene Gruppe bei und installiert den physischen Downlink-Snapshot getrennt
-vom CSI-Snapshot. Der Adapter verwendet damit auch für SU-Empfang und
-Mithörer die gerichtete Übertragungs-CFR.
-
-Das CPU-Beispiel verwendet einen Zweiantennen-AP und zwei Einantennen-HE-
-Stationen auf Kanal 36 mit 20 MHz, 800 ns GI, 7 dB Rauschzahl, 0 dBm AP-Leistung,
-MCS 5, statischem ARP sowie einem MPDU je Nutzer und PPDU. Sein
-frequenzflacher Kanal lautet
-
-\[
- h_1(t)=[1,e^{j\theta(t)}],\qquad
- h_2(t)=[1,e^{j(\theta(t)+\phi)}],\qquad
- \theta(t)=2\pi f t .
-\]
-
-Dabei sind \(\phi=\pi\) und \(\phi=0{,}2\) die orthogonale und korrelierte
-Variante; \(f=25\,\mathrm{Hz}\). Aktuelles CSI verwendet Nullintervall und
-Nullverzögerung, altes CSI 5 ms und 2 ms. Der Verifikationslauf mit
-`--eesmBetaLinear=2 --rzfAlpha=0.25 --verify=1` bestätigt die konstante
-AP-Leistung von 0,001 W, zwei adressierte Nutzer pro HE-MU-PPDU, endliches
-normalisiertes RZF, nichtverschwindende Alterungsinterferenz und den erwarteten
-ZF-Unterschied: orthogonales aktuelles ZF erreicht 75,226685740 Mbit/s je
-Airtime-Sekunde gegenüber 49,586776860 für SU-MRT. Die Ausgabe trennt
-tatsächliche PHY-Drops und empirische PER von der numerischen EESM/PER-Prognose.
-
-#### Unterphase 4.7: Uplink-MU-Numerikkern (implementiert)
-
-- Das Uplink-Signalmodell
-
-  \[
-    y[k] = \sum_{u=1}^{U} H_u[k]x_u[k] + n[k]
-  \]
-
-  mit getrennten Nutzer-Sendeleistungen, Pfadverlusten und Streamzuordnungen
-  definieren.
-- Zunächst ideale Zeit- und Frequenzsynchronisation sowie einen Stream je
-  Nutzer annehmen und diese Grenze ausdrücklich dokumentieren.
-- Gemeinsame ZF- und lineare MMSE-Detektion am AP implementieren und
-  Post-Processing-SINR, Inter-User-Interferenz und PER je Nutzer bestimmen.
-- Nah-Fern-Fälle, orthogonale Nutzer, Rangverlust, unterschiedliche
-  Sendeleistungen und den Einzelnutzer-Grenzfall analytisch testen.
-
-Abnahmekriterium: Der Einzelnutzerfall reproduziert die vorhandene
-SU-Empfangsabstraktion; analytische Mehrnutzerkanäle und Nah-Fern-Fälle
-liefern die erwarteten ZF-/MMSE-SINRs, ohne Nutzerleistungen zu vermischen.
-
-Dieses Kriterium ist erfüllt: `UlMuMimoLinkModel` stapelt die gerichteten
-Ein-Stream-Uplinkkanäle am gemeinsamen AP, hält jede Nutzer-SNR getrennt und
-liefert für ZF beziehungsweise lineares MMSE gewünschte Leistung,
-Inter-User-Interferenz, verstärkte Rauschleistung und SINR je Subcarrier.
-`HeUlMuMimoLinkAbstraction` verwendet danach nutzerweise den vorhandenen
-EESM-/ErrorRateModel-Vertrag. Der Einzelnutzer-, Orthogonal-, Rangverlust- und
-Nah-Fern-Fall stimmen mit den analytischen Referenzen überein. HE-TB-/Trigger-
-und Gleichzeitigkeitseinbindung bleiben ausschließlich Unterphase 4.8.
-
-#### Unterphase 4.8: Uplink-PHY-Integration und Gesamtabschluss (implementiert)
-
-- Den Uplink-Kern an koordinierte HE-TB-/UL-MU-Übertragungen, Triggerrahmen,
-  STA-ID-, RU- und MCS-Zuordnungen anbinden.
-- Sicherstellen, dass nur tatsächlich gleichzeitig empfangene Nutzer in
-  denselben Detektionszustand eingehen; fehlende, verspätete oder
-  inkonsistent konfigurierte Teilnehmer werden explizit behandelt.
-- Das Phasenbeispiel um UL-MU gegenüber sequenziellen SU-Übertragungen
-  erweitern und die ideale Synchronisationsannahme in der Ausgabe sichtbar
-  machen.
-- Alle API-, Numerik-, PHY-, Scheduler-, CPU-End-to-End- und Legacytests
-  ausführen sowie Dokumentation und PDF abschließend aktualisieren.
-
-Abnahmekriterium: Eine koordinierte UL-MU-Gruppe liefert pro Nutzer
-reproduzierbare SINR-, PER- und Durchsatzwerte; der erwartete
-Gleichzeitigkeitsgewinn sowie Nah-Fern- und Rangverlusteffekte sind sichtbar,
-und alle Phase-1- bis Phase-3-Regressionen bleiben erfolgreich.
-
-Dieses Kriterium ist erfüllt: `HeUlMuMimoPhyAdapter` validiert einen
-HE-Basic-Trigger gemeinsam mit den tatsächlich am AP beobachteten
-`HePpdu`-Objekten. Stabile Nutzer-, STA- und Senderbindungen sowie Trigger-UID,
-HE-TB-Präambel, PPDU-Dauer, NSS, MCS-Beta und AP-Antennendimension werden vor
-der Rechnung geprüft. Nur PPDUs mit exakt dem expliziten gemeinsamen
-Empfangsintervall werden nach RU gruppiert; verschiedene RUs bleiben
-orthogonal. Fehlende und nicht gleichzeitige STA-IDs werden getrennt im
-Ergebnis ausgewiesen. Das erweiterte CPU-Beispiel vergleicht dieselben
-orthogonalen Nutzer sequenziell und gleichzeitig, kennzeichnet die ideale
-Synchronisation maschinenlesbar und zeigt außerdem Nah-Fern- sowie
-Rangverlustverhalten.
-
-### Phase 5: Kalibrierung, Skalierung und Reproduzierbarkeit
-
-Der ursprüngliche Umfang bleibt: PER gegen unabhängige Link-Level-Daten
-kalibrieren; Abstand, Orientierung, CSI-Alter und RT-Samplebudget untersuchen;
-Cache-/IPC-Speicherbedarf messen; Seeds, Ergebnisformate und CPU/GPU-CI absichern.
-Methoden stehen in 5.19, Ergebnisse und Grenzen in 7.13, Befehle in Abschnitt 9.
-
-5.1 liefert einen validierten HE-MCS-0/BCC/32-Byte/1x1-Piloten.
-5.2.1–5.2.5 liefern CPU-Studien für 2x2-Kanäle, Samplekonvergenz, lokale
-Cache-/IPC-Skalierung, getrennte Arrayabstände und analytische CSI-Alterung.
-Phase 5 ist im vereinbarten Umfang abgeschlossen; die R6-Abnahme steht in Abschnitt 7.17.
-
-Die bisherigen R1–R6 werden als jeweils **eine** Unterphase mit festen
-Abnahmekriterien behandelt. Ihr verbleibender Stand ist:
-
-| Paket | Vorhanden | Noch unbelegt/offen |
+| Phase | Inhalt | Stand |
 | --- | --- | --- |
-| R1: Reproduzierbarkeit | native Seed/Run/Streams, portable Bundles, Lock-/Systemchecks und Reproduktion abgenommen | Container/Docker außerhalb des Umfangs |
-| R2: Kalibrierung | Pilotprofil mit Laufzeitvertrag, tatsächlicher HE-SU-/PSDU-Anwendung und Negativtests | weitere Profile und Aggregation außerhalb dieser Abnahme |
-| R3: Speicherung | Cachebudgets, Kopiereigentum, Zeit-/Link-/Tiefensweeps, begrenzte Historien und Stagingpool abgenommen | RT-/CIR-/Protobuf-Pools und RSS außerhalb des Umfangs |
-| R4: Live-Skalierung | reale CPU-Server-/HE-SU-PHY-Messung, 42 Prozesspaare und Speicherbeobachtungen abgenommen | MU-/MAC-, GPU- und universelle Leistungsgrenzen außerhalb des Umfangs |
-| R5: Physikalische Alterung | getrennte Bewegungs-/Doppler-Sounding-/Sendekanäle und CPU-Abnahme abgeschlossen | automatische Abläufe, zusätzliche Szenen und breitere Statistik außerhalb des Umfangs |
-| R6: Backendabschluss | CPU-/RTX-3060-Vergleich bestanden; vom Anwender abgeschlossen | separate CUDA-CI-Ausführung nicht nachgewiesen |
+| 0 | Baseline, Versionen, Datenvertrag | abgeschlossen |
+| 1 | SU-MIMO-Minimalmodell: MMSE-Kern, MIMO-IPC, HE-Link-Abstraktion, PHY-Einkopplung | abgeschlossen |
+| 2 | High-Level-API `SionnaMimoHelper` | abgeschlossen |
+| 3 | SU-Precoding: festes $W[k]$, MRT, SVD, Wasserfüllung, quantisiertes Feedback, CSI-Alterung | abgeschlossen |
+| 4 | MU-MIMO: Snapshot, festes/ZF/RZF-Precoding, HE-DL-MU-PHY, Laufzeit-CSI, Downlink-Scheduler, UL-Kern und HE-TB-Adapter | im dokumentierten Umfang abgeschlossen; UL ohne Trigger-Scheduler |
+| 5 | Kalibrierpilot, Kanal- und Cachestudien, R1–R6 Reproduzierbarkeit und Backends | im dokumentierten Umfang abgeschlossen |
+| nach 5 | allgemeine BER-Abbildung (5.20), reziproker HE-Rückkanal (5.21), adaptive MU-Gruppierung und ideale MU-Raten (5.22), HE-Kanäle bis 160 MHz, UDP-Transport | implementiert |
+| 6 | MU-MIMO-Realismus und faire SU/MU-Vergleiche | geplant, siehe Verbesserungsplan |
 
-R1 wird als eine vollständige Unterphase im vorhandenen nativen Conda-CPU-
-Environment umgesetzt; Container/Docker gehören nicht zum Umfang. Feste Abnahme:
-versionierte Seed-/Run-/Streamzuordnung mit Reproduzierbarkeits- und Isolationstests;
-verschobene Bundles mit Konfigurationen, benötigten Eingängen, Ergebnissen und
-prüfbaren Hashes; Reproduktion eines kleinen RT-/Native-Beispiels; Prüfung des
-bestehenden Python-Locks und dokumentierter Systemabhängigkeiten; etablierte
-CPU-Regressionen sequenziell. Historische Messhashes und R2 bleiben unverändert.
-Resume, neue wissenschaftliche Studien und GPU-Abnahme gehören nicht zu R1.
+Abnahmekriterien und Belege je Unterphase stehen im
+[Protokoll](doc/mimo-entwicklung-und-validierung.md).
 
-Die verbleibende R3-Arbeit wurde als eine vollständige Unterphase abgeschlossen: begrenzte knotenbezogene
-Mobilitätshistorien mit Wiederverwendung ihrer Arrays, historiesparende Look-ahead-
-Checkpoints mit Wiederherstellung bei Fehlern und ein begrenzter nativer Pool für
-leere Batch-Staging-Slots. Feste Abnahme: unveränderte deterministische Trajektorien
-und Look-ahead-Werte; endliche Retention bei Langläufen; nachgewiesene Allokations-
-wiederverwendung, unabhängige Getterwerte und atomare Datenvalidierung bei Fehlern;
-sequenzielle CPU-Regressionen. R1/R2 bleiben geschlossen. Live-RT/PHY-Skalierung,
-allgemeine CFR-/Protobuf-Allokatorersetzung und GPU-Nachweise gehören nicht dazu.
-
-R4 wurde als eine vollständige Unterphase für den echten lokalen CPU-Server-/
-HE-SU-PHY-Pfad umgesetzt. Vorab festgelegter Umfang: getrennte frische Server-/
-ns-3-Prozesse, feste Szene `simple_room`, 1/4 Empfänger, 1x1/2x2, 20/40 MHz,
-Cache an/aus und Look-ahead-Tiefe 1/4 in sechs repräsentativen Kombinationen;
-je drei Prozesspaare bei 10000 RT-Samples, zusätzlich die Cachepaarung des
-4-Empfänger-/2x2-/40-MHz-/Tiefe-1-Falls bei 100000 Samples. Vier Epochen mit
-je zwei echten HE-SU-PPDUs bei 20 dBm bilden den Arbeitsumfang. Abnahme: produktive
-`SionnaEnv.compute_cfr`-Antworten mit geprüfter Identität, Zeit, Dimension und
-endlichen Koeffizienten; echte PHY-Empfangsereignisse; numerisch konsistente
-statische Cachepaarungen; getrennte Kalt-/Folgelatenzen und Prozess-RSS/HWM;
-Cache-/Pool-/Mobilitätsnutzbytes separat; erhaltene Fehlerartefakte und
-sequenzielle CPU-Regressionen. Zeit-/RSS-Werte sind deskriptive Beobachtungen
-mit festem Samplebudget, keine Leistungsgrenze oder Konvergenzfreigabe.
-MU-/MAC-Scheduling bleibt spätere Arbeit; R5 schließt die begrenzte
-physikalische CPU-Alterung ab, GPU-Abnahme bleibt R6. Weitere Optimierungen gehören nicht zu diesem R4-Abschluss.
-
-Weitere Profile, Szenen und Optimierungen sind Erweiterungen; sie dürfen
-bestehende Abnahmen nicht nachträglich verschärfen oder neue Inkrementketten
-begründen. Automatisches Sounding und Synchronisationsfehler bleiben spätere Arbeit.
-
-## 4. Datenmodell und IPC-Vertrag der Unterphasen 1.1/1.2
+## 4. Datenmodell und IPC-Vertrag
 
 ### 4.1 Tensor und flache Reihenfolge
 
@@ -812,7 +159,7 @@ alte Empfänger ignorieren die unbekannten neuen Felder einer MIMO-Antwort.
 
 ### 4.2 Transformation aus Sionna
 
-Sionna RT 2.0.1 liefert die CFR weiterhin in der Form
+Sionna RT liefert die CFR in der Form
 
 \[
   H_\mathrm{raw}
@@ -873,7 +220,7 @@ Spalten, vertikalem und horizontalem Abstand in Wellenlängen, Elementmuster und
 Polarisation. Ohne Nachricht werden exakt die alten Arrays verwendet:
 1x1/tr38901/V am Sender und 1x1/dipole/V am Empfänger. SionnaHelper bietet dafür
 die kleinen Methoden ConfigureTransmitArray und ConfigureReceiveArray; die
-umfassende knotenbezogene High-Level-API bleibt Phase 2 vorbehalten.
+knotenbezogene High-Level-API beschreibt Abschnitt 6.
 
 Die Antwortdimensionen werden aus der tatsächlich von Sionna gelieferten Form
 abgeleitet und berücksichtigen damit auch die Polarisation. CacheEntry hält die
@@ -895,9 +242,9 @@ Feld 11 von `RxNodeInfo` ergänzt additiv die Nachricht
 
 Hier sind $u$ die stabile Nutzer-ID, $n_{\mathrm{tx}}$ und
 $n_{\mathrm{rx}}$ die gerichteten Endpunkte, $d$ die explizite Richtung
-und $A_{\mathrm{rx},u}$ die vollständige Empfangsarraygeometrie. Unterphase
-4.1 erzeugt ausschließlich `CHANNEL_DIRECTION_DOWNLINK`; Uplink wird damit
-nicht vorweggenommen. Fehlt `UserChannelIdentity`, bleibt die vorhandene
+und $A_{\mathrm{rx},u}$ die vollständige Empfangsarraygeometrie. Der Server
+erzeugt ausschließlich `CHANNEL_DIRECTION_DOWNLINK`; Uplink-Snapshots für
+Abschnitt 5.17 konstruiert der Aufrufer in ns-3. Fehlt `UserChannelIdentity`, bleibt die vorhandene
 SU-/Legacy-Deserialisierung unverändert.
 
 Für einen gültigen Snapshot gelten gleichzeitig
@@ -953,7 +300,7 @@ dagegen die bisherige reziproke Schlüsselverwendung. Damit bleibt der
 SU-Datenpfad erhalten, während Mehrnutzerzustände weder partiell noch in
 umgekehrter Richtung sichtbar werden.
 
-## 5. Numerisches SU- und Downlink-MU-MIMO-Modell
+## 5. Numerisches Modell und PHY-Kopplung
 
 ### 5.1 Signalmodell
 
@@ -971,9 +318,9 @@ $E[n n^H]=N I$. Die Eingangsgröße
   \rho = \frac{P}{N}
 \]
 
-ist die gesamte Referenz-SNR vor der Small-Scale-CFR-Gewichtung. Das Modell
-verlangt in dieser Unterphase $N_\mathrm{rx}\geq N_\mathrm{tx}$. Overloaded MIMO wird erst mit einer
-expliziten Streamauswahl zugelassen.
+ist die gesamte Referenz-SNR vor der Small-Scale-CFR-Gewichtung. Ohne Precoding
+verlangt das Modell $N_\mathrm{rx}\geq N_\mathrm{tx}$. Weniger Streams als
+Sendeantennen erfordern ein explizites $W[k]$ (Abschnitt 5.9).
 
 ### 5.2 Linearer MMSE-Empfänger
 
@@ -1198,7 +545,8 @@ bereitstellt, verlangt SetReceiverNoiseFigureDb einen expliziten Wert; er muss
 mit SpectrumWifiPhy::RxNoiseFigure identisch konfiguriert werden. Ein
 fehlender Wert bricht den MIMO-Pfad früh ab.
 
-MMSE und EESM liefern \(\gamma_\mathrm{eff}\). SpectrumWifiPhy erwartet
+Detektor und gewählte Effective-SINR-Abbildung (Abschnitte 5.6 und 5.20)
+liefern \(\gamma_\mathrm{eff}\). SpectrumWifiPhy erwartet
 dagegen weiterhin eine skalare PSD und wendet seine InterferenceHelper-
 Berechnung später selbst an. Für das AWGN-Fehlermodell ist dessen interner
 Diversity-Faktor
@@ -1239,7 +587,7 @@ Interferenzkovarianz im MMSE-Detektor.
 Der explizite LEGACY_SISO-Modus erhält den früheren skalaren 1x1-Pfad.
 Der allgemeine HE-Default verwendet den Payload-Wrapper aus Abschnitt 5.20;
 beide benötigen kein EESM-Beta.
-Nicht-HE-Kontrollrahmen einer MIMO-PHY verwenden während Phase 1 das erste
+Nicht-HE-Kontrollrahmen einer MIMO-PHY verwenden das erste
 Antennenpaar, damit Beacon, Association und ACK ohne vorweggenommene
 Streamauswahl funktionieren. Der letzte Guard-Bin und das bestehende
 CFR-Tag-Format bleiben im 1x1-Fall kompatibel. Für automatisierte Beispiele
@@ -1633,8 +981,7 @@ Subcarriergruppierung \(N_g\), Interpolation, RU-/Partial-Bandwidth-Auswahl,
 MU-Exclusive-Feedback und die feineren MU-Codebooks sind nicht implementiert.
 Wassergefülltes W[k] wird ebenfalls nicht als \(\mathbf V[k]\) ausgegeben,
 weil dessen Spalten nicht semi-unitär sind; die Richtungsrückmeldung und eine
-separate Leistungsallokation werden nicht fälschlich vermischt. Damit wird
-weder MU-MIMO noch die Laufzeitintegration aus Unterphase 3.5 vorweggenommen.
+separate Leistungsallokation werden nicht fälschlich vermischt.
 
 #### Givens-Darstellung und verbindliche Winkelreihenfolge
 
@@ -1974,7 +1321,9 @@ in Phase 3. Das gilt auch für den 1x1-Grenzfall und für null SNR
 beziehungsweise einen verschwindenden effektiven Kanal.
 
 `HeDlMuMimoLinkAbstraction` komprimiert anschließend ausschließlich die
-SINR-Werte des jeweiligen Nutzers:
+SINR-Werte des jeweiligen Nutzers. Im expliziten EESM-Modus lautet die
+Kompression wie folgt; im Default ersetzt die BER-Abbildung aus Abschnitt 5.20
+diese Form bei gleicher nutzerweiser Trennung:
 
 \[
   \gamma_{\mathrm{eff},u}
@@ -2006,8 +1355,7 @@ Empfangsantenne und genau den lokalen Stream null je Nutzer. Für $U$ Nutzer
 und $N_\mathrm{tx}$ AP-Antennen gilt $1\leq U\leq N_\mathrm{tx}$.
 Mehrere RX-Antennen oder Streams je Nutzer benötigen eine explizite
 Empfängerauswahl, Blockdiagonalisierung oder einen gemeinsamen
-Transceiververtrag und werden in dieser Unterphase nicht stillschweigend
-angenommen.
+Transceiververtrag und werden abgelehnt.
 
 Die Nutzer des Snapshots liegen bereits streng aufsteigend nach stabiler
 Nutzer-ID vor. Die als Menge behandelten Streamanforderungen dürfen in
@@ -2112,9 +1460,11 @@ Für diese Verbindungen muss deshalb ein physikalischer Kanal konfiguriert sein.
 `HePhy::ConvertHeRuSubcarriers` bildet sie auf dieses Sendergitter ab.
 RX-Bandindizes dürfen bei unterschiedlicher Betriebsbandbreite nicht zur
 Indizierung des Sendespektrums verwendet werden.
-Datentöne und Piloten gehen gleich gewichtet in die Abstraktion ein; DC,
-Nulltöne, Guardtöne und andere RUs werden ausgeschlossen. Dies modelliert
-keine gesonderten Pilotschätzfehler. Für die belegte Tonmenge $K_u$ gilt
+Im EESM-Modus gehen Datentöne und Piloten gleich gewichtet in die Abstraktion
+ein; im Default verwendet die BER-Abbildung nur die Datentöne der RU
+(`HeDataToneMask`, Abschnitt 5.20). DC, Nulltöne, Guardtöne und andere RUs
+werden immer ausgeschlossen. Dies modelliert keine gesonderten
+Pilotschätzfehler. Für die belegte Tonmenge $K_u$ gilt im EESM-Modus
 
 \[
  \gamma_{\mathrm{eff},u}=-\beta_{m_u}\log\left(
@@ -2192,9 +1542,8 @@ Inkonsistente Metadaten adressierter installierter Teilnehmer werden weiterhin
 abgelehnt. HE-SU und die bisherigen numerischen 1x1-/Precoderverträge bleiben
 kompatibel. EHT-MU und EHT-TB werden weiterhin abgelehnt. Die Gruppenrechnung
 wird noch pro Empfänger ausgeführt; diese quadratische Adapterarbeit bleibt
-eine bekannte Leistungsgrenze. Automatischer Scheduler, Helperfreigabe für
-MU, Uplink und wissenschaftliche EESM-Kalibrierung sind nicht Teil dieser
-Korrektur.
+eine bekannte Leistungsgrenze. Scheduler und Helperinstallation beschreiben
+die Abschnitte 5.22 und 6.8.
 
 ### 5.16 Laufzeit-CSI und Scheduler-Schnittstelle der Unterphase 4.5
 
@@ -2281,9 +1630,9 @@ Richtung, Zeit, Endpunkte, Nutzer-, STA-ID-, PSDU-, RU- und NSS-Mengen,
 Frequenz-/Antennendimensionen, Endlichkeit, Last und Rang vor einer
 Zustandsänderung. Protocol Buffers, Serialisierung, Batching, Rohkanalcache,
 ZMQ, Server, Sionna RT, SU-Helper, EESM/PER und der Spectrum-Rechenpfad
-bleiben unverändert. Unterphase 4.6 ergänzt den konkreten End-to-End-Scheduler und die
-Helperfreigabe. Automatische Sounding-/Feedbackereignisse, EHT und Uplink
-bleiben ausdrücklich offen.
+bleiben unverändert. Den konkreten Scheduler beschreibt Abschnitt 5.22.
+Automatische Sounding-/Feedbackereignisse, EHT und ein UL-Trigger-Scheduler
+sind nicht implementiert.
 
 ### 5.17 Gemeinsame Uplink-ZF-/MMSE-Detektion der Unterphase 4.7
 
@@ -2296,9 +1645,9 @@ Der gerichtete Uplink-Snapshot enthält je Nutzer genau einen Sendekanal
 Alle Nutzer enden am selben AP, besitzen dasselbe Frequenzraster und denselben
 CSI-Zeitstempel. Unterphase 4.7 nimmt ausdrücklich ideale Zeit- und
 Frequenzsynchronisation, eine Sendeantenne und den lokalen Stream null je
-Nutzer an. Mehrere Nutzerstreams, Synchronisationsfehler sowie die Bindung an
-HE-TB-Trigger und tatsächliche gleichzeitige PHY-Empfänge bleiben Unterphase
-4.8.
+Nutzer an. Die Bindung an HE-TB-Trigger und tatsächliche gleichzeitige
+PHY-Empfänge beschreibt Abschnitt 5.18; mehrere Nutzerstreams und
+Synchronisationsfehler sind nicht modelliert.
 
 Die nutzerspezifische Referenz-SNR
 
@@ -2366,7 +1715,8 @@ zugeordnet. Für einen Nutzer reduzieren ZF und MMSE auf
 SU-SIMO-/MRC-Grenzfall.
 
 `HeUlMuMimoLinkAbstraction` komprimiert ausschließlich die SINRs des
-jeweiligen Nutzers mit dessen explizitem MCS-Beta und fragt anschließend das
+jeweiligen Nutzers mit der gewählten Effective-SINR-Abbildung (ein Beta nur
+im EESM-Modus) und fragt anschließend das
 vorhandene `ErrorRateModel` mit dessen `WifiTxVector` und Paketgröße ab.
 STA-ID, MCS, Paketlänge, Link Budget, effektive SINR und PER bleiben damit
 nutzerweise getrennt. Diese wertbasierte API installiert keinen PHY-Zustand.
@@ -2412,12 +1762,14 @@ abweichendem Start oder Ende erscheint in
 `GetNonSimultaneousStaIds()`. Beide Kategorien bleiben aus jedem
 Detektionszustand ausgeschlossen. Unbekannte oder doppelte STA-IDs, falsche
 Sender-/AP-Knoten, andere Trigger-UIDs, falsche Präambeln, ungültige Leistung
-oder Dauer, Antennendimensionsfehler und fehlende MCS-Betas brechen atomar als
+oder Dauer, Antennendimensionsfehler und im EESM-Modus fehlende MCS-Betas
+brechen atomar als
 `std::invalid_argument` ab.
 
 Je tatsächlich teilnehmendem Nutzer berechnet der Adapter das Link Budget mit
 der Bandbreite seiner RU und reicht Paketgröße, belegte CFR-Töne und
-Trigger-TxVector an die bestehende nutzerweise EESM-/PER-Abbildung weiter.
+Trigger-TxVector an die bestehende nutzerweise Effective-SINR-/PER-Abbildung
+weiter.
 Für eine nachfolgende skalare SpectrumWifiPhy-Einkopplung steht analog zum
 Downlink die äquivalente Empfangsleistung
 
@@ -2435,241 +1787,13 @@ SINR und PER bleiben zusätzlich vollständig im Gruppenergebnis erhalten.
 
 ### 5.19 Phase-5-Messvertrag
 
-**Kalibrierung.** `tools/calibrate_eesm.py` verwendet die vom nativen
-`ns3_wifi_mimo_awgn_curve` exportierte `TableBasedErrorRateModel`-Kurve und
-unabhängige Paketfehlerzählungen mit linearen Post-Processing-SINRs.
-`tools/generate_he_link_level_reference.m` erzeugt die MATLAB-R2026a-Referenz
-mit idealem Timing und perfekter RX-CSI. Zuerst wird der AWGN-Offset
-\(\delta_c\), danach bei festem Offset das EESM-Beta \(\beta_m>0\) durch
-binomiale Maximum-Likelihood auf getrennten Trainingsdaten gefittet.
-Validierung verwendet zurückgehaltene AWGN-Punkte und andere Kanalrealisationen;
-synthetische Quellen, Randoptima und inkompatible PHY-Metadaten werden abgelehnt.
-EESM und PER folgen unverändert den Abschnitten 5.6/5.7.
-
-Der Offset gilt ausschließlich bei passendem `HeAwgnCalibrationKey`
-(MCS, BCC/LDPC, Bytezahl, NSS, RX-Antennen, Kanalbreite, GI). Sonst bleibt der
+Der vollständige Vertrag der Phase-5-Werkzeuge (EESM-Kalibrierung,
+Kanalstudien, Cache/IPC, R1–R5, Provenienz) steht in
+[doc/phase5-messvertrag.md](doc/phase5-messvertrag.md). Für das Modell gilt:
+Die AWGN-Korrektur $\delta_c$ und das Beta des kalibrierten Piloten werden nur
+bei exakt passendem `HeAwgnCalibrationKey` (MCS, BCC/LDPC, Bytezahl, NSS,
+RX-Antennen, Kanalbreite, GI) und nur im EESM-Modus angewendet. Sonst bleibt der
 ErrorRateModel-Pfad unverändert. Es gibt keine allgemeinen Default-Betas.
-R2 installiert den bestehenden Piloten explizit:
-
-    helper.LoadHeCalibrationProfile("contrib/sionna/data/he_mcs0_bcc_32_calibration.json");
-    helper.Apply(sionna, txPhyHelper, rxPhyHelper, spectrumModel);
-    helper.InstallHeCalibration(rxDevice); // nach Geräteanlage, vor Simulator::Run()
-
-Der Loader prüft Status, Quellenart, PHY-Kontext und den Pilotkurvenhash;
-Quellversion und Referenzhash werden unverändert übernommen. Die Installation
-prüft den tatsächlichen `TableBasedErrorRateModel` einschließlich Defaultattributen.
-32 Byte bedeuten hier eine nicht aggregierte PSDU einschließlich MAC-Header/FCS,
-keine Anwendungsnutzlast, S-/A-MPDU- oder zeitbasierte Chunklänge. Inkompatible
-Präambel, MCS, Codeart, NSS, RX-Antennen, Breite, GI oder Länge bleiben unverändert.
-Der skalare 1x1-Empfang behält seine physikalische PSD; nur HE-SU-Daten werden
-aus den 234 Datentönen durch EESM und Offset abgebildet. Empfängereigene
-PPDU-Snapshots verfallen nach Empfangsende. Bei skalarer Interferenz gilt
-\(\gamma_k^{(j)}=\gamma_k^{(0)}\gamma_{\rm scalar}^{(j)}/\gamma_{\rm scalar}^{(0)}\).
-Für Chunkdauer \(\Delta t_j\) und gesamte MPDU-Dauer \(T\) gilt
-\(P_{s,j}=P_s(8L,\gamma_{\rm EESM}^{(j)}10^{\delta/10})^{\Delta t_j/T}\).
-Damit verändern Symbolpadding und eine Aufteilung bei konstantem SINR die
-kalibrierte PSDU-Wahrscheinlichkeit nicht. Header/CCA bleiben unverändert;
-`CalibrationApplied` meldet die tatsächlich verwendete Abbildung.
-
-**Kanalstudien.** `tools/benchmark_sumimo.py` und
-`tools/benchmark_rt_convergence.py` verwenden feste 2x2-Links in
-`simple_room`, 256 FFT-Bins einschließlich DC/Guards, gleiche Gesamtleistung,
-MMSE/SVD und MI-Diagnostik. Seeds 42/43/44 bei ns-3 Run 1 werden für
-10000/100000/1000000 RT-Samples gepaart; deterministische Wiederholungen
-sind keine unabhängigen statistischen Stichproben. Die vorab festgelegten
-Vergleichsgrenzen sind: 0,5 dB Verlust, identischer Tonrang, Singularwerte
-höchstens 5 % relativ plus 1e-7 absolut, 1 dB Ton-SINR, 0,5 dB MI-SINR
-und 0,2 bit/s/Hz MI-Effizienz. Ein Konvergenzbefund verlangt alle ausgewählten
-Fall-/Seedpaare. Die genauen Geometrien und Solveroptionen stehen im jeweiligen
-`plan.json`; unabhängige NumPy-Referenzen prüfen die native Rechnung.
-
-Der Alterungstest vergleicht frisches/verzögertes gleichleistungs-SVD gegen
-denselben Sendekanal, der durch eine unitäre TX-Basisrotation entwickelt wird.
-Nullalter und ein statischer Kanal sind Kontrollen. Die Rotation erhält Energie
-und Singularwerte; sie ist keine Doppler-/Mobilitätsreferenz. MI-Ergebnisse
-belegen keine 2x2-PER- oder Wi-Fi-Durchsatzkalibrierung.
-
-**Cache und IPC.** `tools/benchmark_cache_ipc.py` misst den Produktionscache
-und getrennte lokale REQ/REP-Prozesse mit eingefrorenen Protobufs. Synthetisch
-vergrößerte Tensoren sind Transportfixtures. Für einen Snapshot gelten
-\(B_H=16N_{\mathrm{sc}}N_{\mathrm{rx}}N_{\mathrm{tx}}\) und
-\(B_F=4N_{\mathrm{sc}}\) auf der verwendeten Plattform; logische Nutzbytes,
-Kapazitäten, glibc-Heapproxy und RSS werden getrennt ausgewiesen.
-`SionnaPropagationCache::ResourceLimits` konfiguriert die Grenzen;
-`GetStorageStatistics()` liefert aktuelle Belegung und Spitzen.
-Gültigkeit ist inklusiv. Abgelaufene inaktive Links werden bereinigt;
-bei deaktiviertem Cache wird jede neue vollständig validierte Antwort verwendet,
-Wiederaktivierung beginnt kalt. Dimensions-, Batch-, Antwort-, Snapshot- und
-Nutzbytegrenzen werden vor CFR-/Cacheallokation geprüft; zukünftige Einträge
-werden nicht zur Budgetanpassung verdrängt. Look-ahead-Tiefe ist
-`floor(sub_mode/receiver_count)`; Nulltiefe wird vor RT abgelehnt.
-
-Öffentliche CFR-/Frequenzergebnisse bleiben unabhängige Werte. Interne Getter
-leihen Einträge nur während des Aufrufs aus; MU-CFRs werden einmal validiert,
-nach expliziter Nutzer-ID übernommen und verschoben. Atomare Datenvalidierung
-besteht weiterhin; Allokationsfehler bei der Übernahme besitzen keine volle
-Rollbackgarantie. Antwortbudgets begrenzen weder Transportpuffer noch RT-/CIR-
-Zwischenspeicher oder RSS. Heap-/RSS-Beobachtungen sind keine harte Speicherfreigabe.
-
-`--copy-profile` misst fünf Getter separat. `--workload-sweep` kombiniert
-Cache an/aus, 1/16/64-Link-Arbeitsmengen und Tiefen 1/4/16, je drei Prozesspaare.
-Bei 64 Tönen und 2x2 sind \(B=4352\) Byte je Snapshot. Ein zyklisches Fenster
-\(A=\max(1,L/8)\) ist für D Epochen aktiv; ein Batch trägt D Zukunftssnapshots.
-Bei T Epochen werden \(4AT\) Getter aufgerufen, gecacht \(T/D\) RPCs und
-ungecacht \(4AT\). Retention muss pro Epoche exakt \(A(D-e\bmod D)\) Snapshots
-betragen, ungecacht null; nach finalem Ablauf auch Kapazität null.
-Ganze Epochen einschließlich Koeffizientenprüfung werden separat von Getter-/RTT-
-Timern gemessen. Transcripte prüfen jeden Request nach Link und Zeit.
-
-**R3: begrenzte Mobilitäts- und Pool-Speicherung (abgeschlossen).**
-`--mobility_history_limit H` begrenzt die gemeinsam gespeicherten Positions-/
-Geschwindigkeitspaare pro Knoten (Default 1024; 0 oder `collect_history=False`
-deaktiviert die Historie). Bei gleicher Zeit werden bestehende Arrays überschrieben;
-nach Füllung werden die ältesten zwei Arrays mit `np.copyto` wiederverwendet.
-Getter und Historienexport liefern unabhängige Werte; nicht mehr gespeicherte
-RandomWalk-Zeitpunkte erzeugen `KeyError`. Direkte Historienarrays sind geliehene,
-wiederverwendete Slots. Für N Knoten gilt für die NumPy-Nutzdaten
-\(B_{hist} \le 48NH\): zwei float64-Vektoren mit je drei Komponenten.
-
-Look-ahead schreibt keine Zukunftshistorie: `clone_for_prediction()` kopiert nur
-veränderlichen Bewegungszustand und lokale RNGs. Pro Empfänger und Epoche werden
-Position/Geschwindigkeit explizit gespeichert, unabhängig von H. Mit R Empfängern
-und D budgetgeprüften Epochen gilt \(B_{forecast}=48RD\), zusätzlich 48N Byte
-Positions-/Geschwindigkeitszustand der Klone. Nach jeder Vorhersage, auch nach
-Platzierungs-/CFR-Fehlern, werden die ursprünglichen Knoten, ihre Historien und RNGs
-wieder verwendet; das globale NumPy-RNG wird ebenfalls zurückgesetzt.
-Bewegung bis zur tatsächlichen Anfragezeit wird vorher wie bisher ausgeführt;
-diese Aktualisierung ist keine Transaktion. Python-/RNG-/RT-/CIR-Overhead und RSS
-sind nicht in diesen Arraybytes enthalten. `mobility_storage_statistics()` trennt
-Historien, vorübergehende Epochen-/Klonzustände und Spitzen.
-
-`SetBatchPoolLimit(bytes)` begrenzt unabhängig von Cachebudgets einen leeren
-nativen Stagingvektor (Default 1 MiB; 0 deaktiviert). Ganze Batches durchlaufen
-zuerst die bestehenden Budgetprüfungen, dann Datenvalidierung vor Übernahme.
-Ein RAII-Lease löscht alle Einträge auch bei Fehlern; nur leere strukturelle
-Kapazität wird wiederverwendet. Übergrößen umgehen den Pool, kleinere Grenzen
-geben übergroße freie Kapazität sofort frei. `GetPoolStatistics()` trennt Hits,
-Misses, echte Reserve-Vergrößerungen, Bypässe und freie Kapazität vom CSI-Cache.
-Es werden keine CFR-, Frequenz-, Protobuf- oder Transportpuffer gepoolt;
-ungecachte CSI-Belegung bleibt null. Dies ist kein RSS- oder Latenzversprechen.
-
-**R4: instrumentierter Live-Server-/HE-SU-PHY-Pfad (abgeschlossen).**
-`tools/benchmark_live_scaling.py` startet je Wiederholung einen frischen
-lokalen REQ/REP-Prozessverbund; der Server ruft die produktive
-`SionnaEnv.init_simulation_env`-/`compute_cfr`-Implementierung auf.
-`examples/ns3_sionna_live_benchmark.cc` sendet echte HE-SU-PPDUs über
-SpectrumWifiPhy, Cache und Sionna-Adapter. Alle Rohrequests/-antworten werden
-mit Anfrageindex, TX/RX und simulierter Zeit erhalten. Die Abstraktion und
-SINR/PER-Rechnung bleiben ausschließlich in ns-3.
-
-Die sechs repräsentativen Formen `(Empfänger,Antennen je Ende,MHz,Tiefe)` sind
-`(1,1,20,1)`, `(4,1,20,1)`, `(1,2,40,1)`, `(4,2,40,1)`, `(1,1,20,4)` und
-`(4,2,40,4)`: jeweils Cache an/aus und drei frische Prozesse bei 10000 Samples.
-Die vierte Form wird zusätzlich bei 100000 Samples gepaart. Seed/Run/Streams
-sind 42/1/0–1; LLVM verwendet einen Thread. Vier Epochen mit je zwei PPDUs
-beginnen bei 1 ms, Epochenabstand 6 ms und Paketabstand 1 ms. Kohärenzzeit 5 ms,
-MCS 0/BCC/800 ns, 256 Byte Nutzdaten beziehungsweise 284 Byte PSDU, offene
-räumliche Multiplexierung, isotrope V-Arrays mit 0,5 Lambda und 20 dBm bleiben
-fest. Beta 2 ist eine explizite Diagnosegröße, keine zusätzliche Kalibrierung.
-Ein vorheriger 0-dBm-Diagnoselauf zeigte frühe Präambelabbrüche in einzelnen
-2x2-Fällen; die akzeptierte Messung wird deshalb vorab bei 20 dBm festgelegt
-und verlangt erfolgreiche vollständige PHY-Rezeption in jedem Prozess.
-
-Der produktive Helper erweitert den CFR-Bereich um die SpectrumWifiPhy-Guards:
-20/40 MHz PHY entsprechen 60/120 MHz und 768/1536 CFR-Bins. Für L Empfänger,
-D Zukunftsintervalle und A Antennen je Ende gilt
-
-\[
- B_{\rm CSI}=LDN_{\rm sc}(16A^2+4)\ {\rm Byte}.
-\]
-
-Der größte geplante Batch enthält 1671168 logische Byte. Kapazität, struktureller
-Stagingpool, Mobilitätsarrays, serialisierte Wirebytes sowie nativer/Server-RSS
-bleiben getrennte Größen. `peak_rss_bytes` ist ein Stichprobenmaximum;
-`VmHWM` ist das Linux-Prozessmaximum einschließlich Initialisierung und JIT.
-Die beiden Prozessmaxima werden nicht als gleichzeitiger Gesamtspeicher addiert.
-
-Native Timer trennen `WifiPhy::Send` (skalare Loss-/Delay-RPCs), den später
-geplanten Adapteraufruf (CFR-RPC, MMSE/EESM und MimoRx-Traceausgabe) und
-`Simulator::Run`. Servertimer trennen Parsing, produktive Berechnung,
-Serialisierung und Send. Servervalidierung/Rohdateien liegen außerhalb dieser
-Servertimer; Simulation und Adapter enthalten die beschriebenen Beobachterkosten.
-Für n Beobachtungen werden n, Median und empirisches p95 ausgewiesen, jeweils
-erste Kanalrechnung und Folgerechnungen getrennt. Ohne Folgerechnung existiert kein
-warmer Messwert (JSON `null`); drei gleiche Seeds sind Zeitwiederholungen, keine unabhängigen
-Kanäle. Für simulierte Dauer T_sim und gemessene Laufzeit T_wall wird zusätzlich
-T_sim/T_wall angegeben. Unsynchronisierte Prozessuhren werden nicht subtrahiert.
-Alle Latenz-/RSS-Werte bleiben deskriptive instrumentierte CPU-Beobachtungen.
-
-Vier Produktionsgetter je Empfänger und PPDU erzeugen ungecacht vier RPCs;
-ein gecachter P2MP-Batch bedient dagegen die ganze Gruppe, Look-ahead auch
-künftige Intervalle. Abnahme prüft jeden RPC nach Identität/Zeit sowie jede
-Antwort nach Gültigkeit, Shape, Frequenzgitter, Normierung und Endlichkeit.
-Statische Cachepaare vergleichen tatsächliche native PHY-Metriken und initiale
-Roh-CFRs mit rtol 1e-4/atol 1e-7. Ungecachte CSI-Belegung muss überall null sein,
-Poolkapazität höchstens 1 MiB. Das experimentlokale REP-Frontend verändert den
-Produktionsserver nicht; automatische MAC-/MU-Steuerung, Doppler und GPU
-bleiben außerhalb dieser Abnahme. Details stehen im
-[R4-Vertrag](doc/r4-live-scaling.md).
-
-**Provenienz.** Neue Läufe schreiben `run.json` (`ns3sionna.run`, Version 1)
-mit Konfiguration, Quellen-/Eingangs-/Artefakthashes, tatsächlichem Backend,
-Hardware/Build/Paketen, Befehlen und atomarem Status `incomplete`, `failed`
-oder `success`; wissenschaftliche Abnahme steht separat unter `validation`.
-Nichtleere Ausgabeordner bleiben geschützt; Resume wird nicht angeboten.
-UTF-8-Text besitzt zusätzlich einen versionierten CRLF→LF-Digest, Binärdaten
-bleiben rohbytegeprüft. Historische Exporte und Messzeitpunkt-Quellhashes werden
-nicht umgeschrieben; ohne Sidecar ist ihr Ausführungsstatus unbekannt.
-Fehlerlogs und verfügbare Prozessausgaben bleiben erhalten. Details des Formats
-stehen in [doc/provenance-cpu-increment.md](doc/provenance-cpu-increment.md).
-
-**R1: native Reproduzierbarkeit (abgeschlossen).** Der feste Umfang umfasst
-Seed/Run/Random-Streams, vollständige portable Studienbundles und leichte
-Lock-/Systemprüfungen im bestehenden Conda-CPU-Environment. Abnahme: ein
-verschobenes Bundle verifiziert und reproduziert einen kleinen RT-/Native-Fall;
-Seedwiederholung und die etablierten CPU-Regressionen bestehen. Container/Docker,
-Resume, neue Studien und GPU-Abnahme gehören nicht dazu; R2 bleibt geschlossen.
-
-`SionnaHelper::AssignStreams(s)` reserviert RT-ID $s$ und Mobilitäts-ID $s+1$
-(Default 0/1, Rückgabewert 2). Andere ns-3-Zufallsobjekte benötigen disjunkte IDs.
-`SimInitMessage.randomness` überträgt Mappingversion 1, tatsächlichen ns-3-Seed,
-Run und beide IDs. Für Domäne $q$ (`rt` oder `mobility`) gilt
-
-\[
- D_q=\operatorname{SHA256}(\operatorname{ASCII}(
- \texttt{ns3sionna-rng-v1:seed:run:stream:q})),\qquad
- s_q=\operatorname{uint32be}(D_q[0:4]).
-\]
-
-Alle Zahlen sind dezimal, ohne Leerzeichen/Endzeile. RT bei Run 1/Stream 0
-verwendet direkt den ns-3-Seed: 42/43/44 bleiben erhalten. Beide PathSolver-Pfade
-verwenden $s_{rt}$; jeder Mobilitätsknoten verwendet
-`SeedSequence([s_mobility,node_id,0x51A0])`. Ziehungen anderer Knoten/RT verändern
-diesen Generator nicht. Das emuliert keine ns-3-Zufallsfolge und beweist keine
-statistische Unabhängigkeit. Wiederholte gleiche Tupel sind gepaarte Wiederholungen.
-Ohne neue Felder bleibt der Legacyvertrag (Version 0) erhalten; unbekannte
-Versionen/ungültige Tupel scheitern. Sidecars erfassen Tupel und effektive Seeds.
-
-`experiment_bundle.py` kopiert Konfigurationen, notwendige Szenen-/Mesh-/Material-
-und Laufinputs sowie Ergebnisse/Logs unverändert. Der externe
-[Artefaktkatalog](experiments/r1/catalog.json) hält den vertrauenswürdigen Indexhash
-und relative lokale Zugriffspfade; ein gehosteter Download wird nicht behauptet.
-Verifikation prüft das vollständige Inventar, relative Pfade, Referenzabschluss
-und Rohbinär-/LF-Texthashes. Historische Messzeitpunkt-Quellhashes bleiben erhalten;
-fehlende Ausführungsprovenienz bleibt unbekannt. Reproduktion schreibt neue
-Ausführungs-/Validierungsnachweise außerhalb des unveränderten Bundles.
-Native Metriken werden mit rtol $10^{-4}$ und atol $10^{-7}$ verglichen;
-Rang, Tonindex und Frequenz sind exakt. Laufzeit und maschinenübergreifende
-Bytegleichheit gehören nicht zur numerischen Abnahme. `--mode rt` rechnet frisch,
-`--mode frozen` analysiert den gespeicherten Kanal. 10000 Samples sind ein
-Reproduktionsprüfsatz, kein Konvergenznachweis.
-
-`check_cpu_environment.py --strict` prüft Python 3.12.12, pip 26.0.1, alle
-55 bestehenden Paketpins, `pip check`, Compiler/CMake/Protobuf/ZMQ/LLVM, aktuelle
-Bindings und tatsächliche LLVM-Ausführung. Systemversionen sind dokumentiert,
-nicht hermetisch gesperrt. Befehle und Format stehen im
-[nativen Vertrag](doc/provenance-cpu-increment.md).
-
 
 ### 5.20 Allgemeine HE-Abstraktion durch gemittelte uncodierte BER
 
@@ -2895,7 +2019,109 @@ entsteht kein Trigger-Uplink-Scheduler. `legacy24` erhält den früheren
 24-Mbit/s-TCP-ACK-Pfad; Vergleiche benötigen identische Quellen und Serverparameter.
 `config.txt` protokolliert Modus, STA-Datenratenpolitik und Reziprozitätsannahme.
 
-## 6. High-Level-API-Vertrag bis Unterphase 4.8
+### 5.22 Downlink-MU-Scheduler: Gruppierung und Ratenwahl
+
+`SionnaMimoHelper::InstallDownlink` aggregiert einen `MultiUserScheduler` an
+die AP-MAC. Er entscheidet bei jedem Kanalzugriff zwischen SU und HE-DL-MU und
+verbindet die Entscheidung mit dem Spectrumadapter. Die Policies lauten:
+
+- `SU_ROUND_ROBIN`: immer SU. Die Reihenfolge bestimmt die native
+  ns-3-Warteschlange; eine eigene Round-Robin-Logik existiert nicht.
+- `MU`: feste Gruppe aus `dlMu.requestedUserIds` (Gruppierungsmodus `FIXED`)
+  oder die korrelationsbasierte Auswahl aus Abschnitt 5.16.
+- `MU_ADAPTIVE`: adaptive Teilgruppe der bereiten Nutzer (unten); verlangt
+  `IDEAL_CSI` und ZF oder RZF.
+
+**Kandidaten.** MU wird nur versucht, wenn die erlaubte Kanalbreite 20, 40, 80
+oder 160 MHz beträgt und der PHY-Betriebsbreite entspricht. Das Kopf-MPDU der
+EDCA-Warteschlange muss QoS-Daten tragen; seine TID gilt für alle Nutzer. Eine
+gebundene Station ist Kandidat, wenn sie assoziiert ist, eine
+BlockAck-Vereinbarung für diese TID besitzt, HE unterstützt und ein sendbares
+MPDU hat. Mit weniger als zwei Kandidaten oder bei abgelehnter Gruppe sendet
+der AP SU. Der HE-MU-TxVector verwendet die Vollband-RU (242, 484, 996 oder
+2×996 Töne), NSS eins je Nutzer und BCC.
+
+**Ratenquelle.** Mit `STATION_MANAGER` übernimmt jeder Nutzer den MCS, den der
+RemoteStationManager (zum Beispiel Minstrel) für eine SU-Übertragung an ihn
+wählen würde. Mit `IDEAL_CSI` wählt der Scheduler den MCS aus der
+Kanalabstraktion: Für den CSI-Zeitpunkt $t_\mathrm{csi}$ (Abschnitt 5.16)
+werden der ZF- oder RZF-Precoder der Gruppe und die Ton-SINRs
+$\gamma_u[k]$ auf den Datentönen der RU berechnet. Die Referenz-SNR je Nutzer
+ist
+
+\[
+  \rho_u = \frac{P_\mathrm{RU}\,G_{\mathrm{rx},u}\,10^{-L_u/10}}
+                {kTB\,10^{NF/10}}
+\]
+
+mit der über die RU-Töne integrierten AP-Sendeleistung $P_\mathrm{RU}$, dem
+Empfangsgewinn $G_{\mathrm{rx},u}$ der Station, dem Wideband-Verlust $L_u$,
+$T=290\,\mathrm{K}$ und der Kanalbreite $B$. Für jeden MCS
+$m\in\{0,\ldots,9\}$ liefert die gewählte Abbildung (Abschnitt 5.20 oder 5.6)
+$\gamma_{\mathrm{eff},u}(m)$. Diese Tabellen werden nur bei exakt
+unverändertem Kanal, Verlust, Frequenzraster, Empfangsgewinn und
+Sendeleistung wiederverwendet.
+
+**Bewertung.** Für eine Gruppe $\mathcal G$ mit MCS-Vektor $\mathbf m$ und
+geplanten PSDU-Größen $L_u$ in Byte lautet die Bewertung
+
+\[
+  S(\mathcal G,\mathbf m) =
+  \frac{\sum_{u\in\mathcal G} L_u\bigl(1-\mathrm{PER}_u(m_u,L_u)\bigr)}
+       {\max_{u} T_\mathrm{PPDU}(L_u,m_u) + T_\mathrm{Ack} + T_\mathrm{Schutz}}.
+\]
+
+$\mathrm{PER}_u$ stammt aus dem ErrorRateModel der Station;
+$T_\mathrm{Ack}$ und $T_\mathrm{Schutz}$ sind die nativen ns-3-Zeiten für
+Bestätigung und Schutz. Es gilt $S=0$, wenn ein MCS nicht unterstützt wird, ein
+MPDU nicht hinzugefügt werden kann oder die PPDU-Höchstdauer oder die
+verbleibende TXOP überschritten wird. Vor der Aggregation wird $L_u$ aus der
+Warteschlange, der A-MPDU-Grenze und der PPDU-Höchstdauer geschätzt. Die
+MCS-Suche beginnt je Nutzer beim höchsten unterstützten MCS mit positiver
+effektiver SINR und führt zwei Koordinatendurchläufe über MCS 0–9 aus. Nach der
+nativen Aggregation wird einmal mit den tatsächlichen PSDU-Größen
+nachoptimiert; der verfeinerte TxVector wird nur übernommen, wenn alle MPDUs
+die nativen Grenzen weiter einhalten.
+
+**Adaptive Gruppierung.** Die bereiten Nutzer werden nach ihrer letzten
+Bedienung sortiert, älteste zuerst. Ausgehend von allen Kandidaten wird die
+Gruppe bewertet; danach wird der Nutzer mit der kleinsten effektiven SINR bei
+MCS 0 entfernt, ausgenommen der am längsten nicht bediente Nutzer. Das
+wiederholt sich bis zu zwei Nutzern; rangdefiziente Gruppen werden
+übersprungen. Gewählt wird die Gruppe mit dem größten $S$. Die konfigurierte
+Nutzerliste ist nur die Obergrenze der Gruppengröße. Dies ist eine begrenzte
+Heuristik, keine optimale Gruppensuche.
+
+**Installation zum Sendezeitpunkt.** Bei `PhyTxPsduBegin` einer HE-MU-PPDU
+wählt der Scheduler den Precoder für die tatsächlich gesendeten Nutzer erneut
+aus dem CSI-Snapshot zum Zeitpunkt $t_\mathrm{csi}$ und installiert ihn
+zusammen mit dem getrennten Übertragungssnapshot zum Zeitpunkt
+$t_\mathrm{tx}$ im Adapter. Bei einer HE-SU-PPDU an eine gebundene Station
+installiert er den Übertragungssnapshot und MRT aus dem *aktuellen* Kanal,
+unabhängig von der CSI-Zeitkonfiguration.
+
+**Ratenlernen.** Mit `IDEAL_CSI` schließt `ns-3.40-external-mu-rate.patch`
+die Rückmeldungen von MU-Daten pro Station aus der Minstrel-Statistik aus; die
+nächste SU-Datenübertragung an die Station aktiviert das Lernen wieder.
+BlockAck- und Retry-Buchführung bleiben unverändert.
+
+Der optionale Diagnoserückruf meldet jede Schedulerentscheidung mit Ergebnis,
+Nutzerstatus und Warteschlangenstand. Er meldet Entscheidungen, nicht
+tatsächlich gesendete PPDUs.
+
+### 5.23 Integrationspatches für ns-3.40
+
+`CMakeLists.txt` des Moduls prüft beim Konfigurieren vier Patches gegen den
+ns-3-Baum und wendet fehlende vorwärts an. Sie halten die Kernänderungen klein:
+
+| Patch | Änderung | Zweck |
+| --- | --- | --- |
+| `ns-3.40-he-calibration-context.patch` | `ErrorRateModel::GetPayloadChunkSuccessRate` mit PPDU und Chunkanteil, aufgerufen aus `InterferenceHelper` | kontextabhängige Nutzdatenmodelle (BER-Wrapper, kalibrierter Pilot); bestehende Fehlermodelle unverändert |
+| `ns-3.40-mimo-stream-limits.patch` | HT-Entität und HT-Capabilities auf vier Streams begrenzt; Stream-Capability-Abfrage nutzt HE-NSS bis acht; VHT-MCS 9 bei 20 MHz für NSS 6 zulässig | PHYs mit mehr als vier Streams |
+| `ns-3.40-external-mu-rate.patch` | `MinstrelHtWifiManager::SetExternalDataRate` | extern gewählte MU-Raten aus dem SU-Lernen ausschließen |
+| `ns-3.40-minstrel-he-mcs-list.patch` | Minstrel-Initialisierung verwendet die lokale HE-MCS-Liste | STA-MCS-Grenze 9 ohne Zugriff auf zwölf vorausgesetzte Einträge |
+
+## 6. High-Level-API
 
 ### 6.1 Typen, Besitz und Defaults
 
@@ -2963,8 +2189,9 @@ GetSupportedModes und IsModeSupported melden vier akzeptierte Modi:
    aus der übergebenen CSI-Matrix genau eine unveränderliche Auswahl, die
    Apply anschließend über den vorhandenen festen-W[k]-Pfad installiert.
 4. MU_MIMO für den Helper-installierten HE-Downlink mit einem Stream und einer
-   Empfangsantenne je Station, einer Vollband-242-Ton-RU und expliziter
-   Laufzeitkonfiguration.
+   Empfangsantenne je Station, der Vollband-RU (242, 484, 996 oder 2×996
+   Töne bei 20, 40, 80 oder 160 MHz) und expliziter Laufzeitkonfiguration
+   (Abschnitte 5.22 und 6.8).
 
 Festes benutzergegebenes Precoding bleibt bewusst
 SU_MIMO_SPATIAL_MULTIPLEXING zugeordnet, weil es keine aus H[k] abgeleitete
@@ -3014,11 +2241,11 @@ Phase-1-Abstraktionsmodell:
 - jedes vorhandene EESM-Beta gehört zu HE MCS 0 bis 11 und ist endlich und
   positiv.
 
-ValidateForHeMcs ergänzt die nutzungsbezogene Vollständigkeitsprüfung: Für
-Open-Loop-SU-MIMO und SU_BEAMFORMING muss das konkret verwendete MCS ein
-explizites Beta besitzen. SISO verlangt wegen des unveränderten skalaren
-Phase-1-Pfads weiterhin kein Beta. Damit werden keine unbelegten
-Kalibrierwerte eingeführt.
+ValidateForHeMcs ergänzt die nutzungsbezogene Vollständigkeitsprüfung: Der MCS
+muss in 0 bis 11 liegen, und bei `effectiveSinrModel = EESM` muss das konkret
+verwendete MCS ein explizites Beta besitzen, unabhängig vom Modus. Die
+Defaultabbildung MEAN_UNCODED_BER benötigt kein Beta. Damit werden keine
+unbelegten Kalibrierwerte eingeführt.
 
 ### 6.4 Gemeinsamer Integrationsaufruf
 
@@ -3051,8 +2278,8 @@ Die Zuordnung ist eindeutig:
   optionale Wert in einem Nicht-Beamformingmodus, wird ein zuvor gesetztes
   W[k] gelöscht und der Phase-2-Pfad wiederhergestellt.
 
-Linearer MMSE, gemeinsame Unit-Average-Pair-Power-Normalisierung und EESM
-bleiben unverändert. Festes oder ausgewähltes W[k] wählt ausschließlich die
+Linearer MMSE, gemeinsame Unit-Average-Pair-Power-Normalisierung und die
+gewählte Effective-SINR-Abbildung bleiben unverändert. Festes oder ausgewähltes W[k] wählt ausschließlich die
 bereits vorhandene \(H[k]W[k]\)-Überladung. Eine
 abweichende Empfänger-, Normalisierungs- oder Effective-SINR-Auswahl wird
 weiterhin vor Apply abgelehnt.
@@ -3084,17 +2311,19 @@ noch Orientierungsfelder und erzeugt deshalb weiterhin die bisherigen
 ### 6.6 Benutzbarkeit, Beispiele und Migration
 
 Für eine 1x1-Verbindung reicht der Defaultvertrag. Er behält SISO, je eine
-TX-/RX-Antenne, NSS eins, 7 dB Rauschzahl, die bisherigen Arraymuster und den
-skalaren Legacy-Empfangspfad bei. Deshalb ist für diesen Pfad kein EESM-Beta
-erforderlich:
+TX-/RX-Antenne, NSS eins, 7 dB Rauschzahl und die bisherigen Arraymuster bei.
+Für HE-Nutzdaten installiert der Adapter den allgemeinen BER-Wrapper
+(Abschnitt 5.20); `LEGACY_SISO` erhält explizit den früheren skalaren Pfad.
+Ein EESM-Beta ist nicht erforderlich:
 
     SionnaMimoConfiguration configuration;
     SionnaMimoHelper mimo(configuration);
     mimo.ApplyForHeMcs(mcs, sionna, txPhy, rxPhy, spectrumModel);
 
 Das kleinste Vollrang-2x2-Beispiel verwendet zwei vertikale Elemente je Array,
-zwei offene Spatial Streams und ein vom Anwender kalibriertes Beta für den
-gewählten HE-MCS:
+und zwei offene Spatial Streams. Mit der Defaultabbildung ist kein Beta nötig;
+nur bei `effectiveSinrModel = EESM` kommt ein kalibriertes Beta für den
+verwendeten HE-MCS hinzu (letzte Zeile):
 
     SionnaMimoConfiguration configuration;
     configuration.mode = SionnaMimoMode::SU_MIMO_SPATIAL_MULTIPLEXING;
@@ -3103,7 +2332,8 @@ gewählten HE-MCS:
     configuration.numTxAntennas = 2;
     configuration.numRxAntennas = 2;
     configuration.maxNss = 2;
-    configuration.eesmBetaLinear.emplace(mcs, betaFromCalibration);
+    // nur bei configuration.effectiveSinrModel = SionnaMimoEffectiveSinrModel::EESM:
+    // configuration.eesmBetaLinear.emplace(mcs, betaFromCalibration);
 
     SionnaMimoHelper mimo(configuration);
     mimo.ApplyForHeMcs(mcs, sionna, txPhy, rxPhy, spectrumModel);
@@ -3125,7 +2355,7 @@ verwendet. Beide Varianten durchlaufen dieselbe Validierung und denselben
 Adapterpfad.
 
 ApplyForHeMcs führt zuerst ValidateForHeMcs aus. Ein ungültiger MCS oder ein
-fehlendes SU-MIMO-Beta bricht daher mit std::invalid_argument und einem
+im EESM-Modus fehlendes Beta bricht daher mit std::invalid_argument und einem
 SionnaMimoHelper-Präfix ab, bevor SionnaHelper, die beiden PHY-Helper oder der
 Spectrumadapter verändert werden. Apply bleibt für vorhandenen Code erhalten,
 wenn der verwendete MCS an dieser Stelle noch nicht bekannt ist.
@@ -3154,7 +2384,7 @@ SpectrumChannel-Verdrahtung bleiben unverändert. Ein Programm, das weiterhin
 nur SionnaHelper verwendet, nimmt damit unverändert den bisherigen
 1x1-Defaultpfad.
 
-Funktional unterstützt der Stand bis Unterphase 3.5 SISO, offenen SU-MIMO,
+Für SU unterstützt der Helper SISO, offenen SU-MIMO,
 festes benutzergegebenes Precoding und explizites SU-Beamforming mit MRT oder
 SVD. Für festes W[k] gilt weiterhin
 \(1\leq N_s\leq\min(N_\mathrm{tx},N_\mathrm{rx})\). Die MRT-Fabrik erzeugt
@@ -3163,8 +2393,8 @@ Die SVD-Fabrik erzeugt aus einer allgemeinen perfekten CFR ein festes W[k] für
 explizit gewählte, numerisch tragfähige Eigenmoden; gleiche Leistung bleibt
 Standard und räumliche Wasserfüllung ist eine explizite Option. Beide Fabriken
 verwenden anschließend unverändert den festen Precodingpfad. Linearer MMSE,
-gemeinsame Unit-Average-Pair-Power-Normalisierung der CFR und EESM bleiben
-unverändert. MimoCompressedBeamformingFeedback,
+gemeinsame Unit-Average-Pair-Power-Normalisierung der CFR und die gewählte
+Effective-SINR-Abbildung bleiben unverändert. MimoCompressedBeamformingFeedback,
 MimoFeedbackReconstruction und MimoFeedbackDiagnostics bilden nun den
 getrennten Feedbackpfad. MimoCsiAgingModel liefert einen festen
 Precoder-Schnappschuss mit explizitem Zeitbezug und zwingt für die
@@ -3181,7 +2411,7 @@ testbar. Typische eindeutige Fehler sind:
 - SionnaMimoHelper: SU beamforming must select a channel-dependent precoder
   before Apply bei fehlendem CSI-Auswahlschritt;
 - SionnaMimoHelper: ... requires an explicit EESM beta for HE MCS ... bei
-  fehlender Kalibrierung für Open Loop oder Beamforming;
+  explizit gewähltem EESM ohne Beta für den verwendeten MCS;
 - SionnaMimoHelper: maximum NSS must equal the fixed-precoding stream
   dimension bei widersprüchlicher Helper-Konfiguration;
 - WifiTxVector NSS must equal the transmitted stream dimension, falls
@@ -3299,1328 +2529,210 @@ Simulator-Timer, keine implizite CSI-Abfrage und keinen MAC-Feedbacktransport;
 diese Grenzen verhindern, dass das explizite Forschungsmodell eine
 vollständige 802.11-Soundingprozedur vortäuscht.
 
+### 6.8 Downlink-MU-Installation
+
+`InstallDownlink` wird nach dem Erzeugen der Geräte und vor `Simulator::Run()`
+aufgerufen. Die Konfiguration verlangt `mode = MU_MIMO` und eine explizite
+`dlMu`-Laufzeitkonfiguration (Gruppierung, Precoder, CSI-Zeitachse):
+
+    SionnaMimoConfiguration c;
+    c.mode = SionnaMimoMode::MU_MIMO;
+    c.txArray.numColumns = 8;  c.numTxAntennas = 8;   // AP
+    c.numRxAntennas = 1;       c.maxNss = 1;           // je Station
+    c.dlMu = DlMuMimoRuntimeConfiguration{};
+    c.dlMu->groupingMode = DlMuMimoGroupingMode::FIXED;
+    c.dlMu->requestedUserIds = {1, 2, 3, 4};           // Obergrenze
+    c.dlMu->precoder = DlMuMimoRuntimePrecoder::ZERO_FORCING;
+
+    SionnaMimoHelper(c).InstallDownlink(apDevice, bindings, spectrumModel,
+        provider, SionnaMimoDownlinkScheduling::MU_ADAPTIVE, diagnostic,
+        SionnaMimoDownlinkRateControl::IDEAL_CSI);
+
+- `bindings` ordnet jedem Stationsgerät eine stabile Nutzer-ID zu; die STA-ID
+  (AID) löst der AP zur Laufzeit auf.
+- `provider` ist eine `std::function<MultiUserChannelSnapshot(Time)>` und
+  liefert für einen exakten Zeitpunkt den gerichteten Downlink-Snapshot aller
+  gebundenen Nutzer (Abschnitt 4.5). Der Scheduler fragt $t_\mathrm{csi}$ und
+  $t_\mathrm{tx}$ ab. Der Provider wird derzeit im Anwendungsprogramm
+  geschrieben; das MU-Performanzbeispiel liest die CFR aus dem
+  `SionnaPropagationCache`, friert sie je Simulatorzeit ein und unterstützt nur
+  $t=t_\mathrm{tx}$.
+- `scheduling` und `rateControl` sind in Abschnitt 5.22 beschrieben;
+  `diagnostic` ist optional.
+
+`InstallDownlink` lehnt mit `std::invalid_argument` und dem Präfix
+`SionnaMimoHelper` ab, wenn
+
+- der Modus nicht `MU_MIMO` ist oder `dlMu` fehlt;
+- der AP keine HE-Konfiguration oder keine `SpectrumWifiPhy` besitzt oder seine
+  Antennenzahl nicht `numTxAntennas` entspricht;
+- weniger als zwei Bindungen, doppelte Nutzer oder Geräte oder Stationen mit
+  mehr als einer Antenne oder einem Stream vorliegen;
+- die Gruppengröße (feste Nutzerliste beziehungsweise `requestedGroupSize`)
+  außerhalb von 2 bis $\min(N_\mathrm{tx}, \text{Bindungen},
+  \text{AP-MaxTxNss})$ liegt;
+- `MU_ADAPTIVE` ohne `IDEAL_CSI` oder mit festem Precoder gewählt wird;
+- `IDEAL_CSI` mit festem Precoder oder einem anderen Gruppierungsmodus als
+  `FIXED` gewählt wird.
+
+Ein EESM-Beta ist nur bei `effectiveSinrModel = EESM` für jeden verwendeten
+MCS nötig.
+
+**Kanalverdrahtung.** Der Sionna-Spectrumadapter muss das einzige
+`SpectrumPropagationLossModel` des Kanals sein. In ns-3.40 übergibt
+`SpectrumPropagationLossModel::CalcRxPowerSpectralDensity` dem nächsten Modell
+einer Kette die ursprünglichen Signalparameter und ersetzt das Ergebnis; die
+äquivalente PSD des Adapters ginge dabei verloren. Pfadverlust gehört deshalb
+in ein skalares `PropagationLossModel` (zum Beispiel `SionnaPropagationLossModel`
+oder `FixedRssLossModel`), das ns-3 vor dem Spectrummodell anwendet.
+
 ## 7. Validierung
 
-
-
-Die native Suite sionna enthält die schnellen API-, Numerik- und Adapterfälle:
-
-1. API-Defaulttest für den vollständigen legacy-kompatiblen SISO-Vertrag,
-   leere EESM-Kalibrierung, fehlendes W[k] und alle vier gemeldeten Betriebsarten.
-2. Gültiger 2x2-Vertrag mit dual polarisiertem TX-Element, knotenspezifischer
-   Orientierung, explizitem Beta, Identitäts-Precoding, frequenzselektiver
-   2x1-Streamauswahl sowie zulässigem 2-TX-/1-RX-/1-Stream-Grenzfall.
-3. Zentrale Negativmatrix für nicht endliche, unvollständige,
-   widersprüchliche oder nicht unterstützte API-Konfigurationen einschließlich
-   Precoding-TX-/NSS-Dimension, unzulässiger Beamforming-/Feedback-/Alterungs-
-   Kombinationen, MU-MIMO und fehlendem MCS-Beta.
-4. Manuell und über SionnaMimoHelper konfigurierte 1x1-Integration mit
-   bytegleicher Array-/Orientierungs-IPC-Nachricht, identischer installierter
-   SpectrumWifiPhy-Antennen-/NSS-Konfiguration, gleicher Rauschzahl und
-   EESM-Kalibrierung sowie exakt gleichen MMSE-, EESM- und PER-Ergebnissen.
-5. Derselbe Integrationsvergleich für eine vollständige offene
-   2x2-Konfiguration ohne W[k].
-6. Manuell gesetztes und durch SionnaMimoHelper angewendetes
-   frequenzselektives komplexes 2x1-W[k] liefern dieselben Koeffizienten,
-   installierten NSS, Post-MMSE-SINRs, EESM-SINR und PER.
-7. Layouttest eines 2 x 2 x 2-CFR-Tensors mit eindeutig nummerierten
-   Koeffizienten.
-8. Precoding-Vertragstest für sc/tx/stream-Reihenfolge, explizite
-   Frequenzflach-Expansion, Frobenius-Leistung sowie Dimensions-, Endlichkeits-
-   und Normierungsfehler.
-9. Reversible dB-/Linear-Umrechnung einschließlich 10 dB gleich Faktor zehn.
-10. Link-Budget-Test für Sendeleistung, Pfadverlust, \(B\), \(T\) und \(NF\)
-    sowie die erwartete Halbierung der SNR bei Verdopplung von \(B\) oder
-    \(T\).
-11. Flacher orthogonaler 2x2-Kanal: EESM erhält identische Tone-/Stream-SINRs
-   unabhängig vom positiven Test-Beta.
-12. Frequenzselektiver SISO-Kanal: EESM stimmt mit der analytischen
-    Zweitonformel für das konfigurierte Beta überein.
-13. SISO-Parität zur direkten ns-3.40-ErrorRateModel-Abfrage für HE MCS
-    0, 3, 7 und 11, neun SNR-Punkte von -5 bis 35 dB sowie 32, 400 und
-    1458 Byte. Das sind 108 Kombinationen; MCS 11 prüft auch den
-    TableBased-Fallback auf Yans.
-14. Monotone PER auf einem normierten frequenzselektiven Vier-Ton-Kanal für
-    dieselben vier MCS und drei Paketgrößen bei 26 SNR-Punkten von -10 bis
-    40 dB. Die 312 geprüften Werte bilden je Konfiguration eine nicht steigende
-    Folge mit einem echten PER-Abfall.
-15. Exakte Reproduzierbarkeit von Post-MMSE-SINR, EESM-SINR und PER über
-    20 Wiederholungen eines komplexen frequenzselektiven 2x2-Kanals.
-16. SISO-Test mit \(h=2+j\) und \(\rho=10\); erwartet wird \(\gamma=50\).
-17. Orthogonaler 2x2-Kanal \(\mathbf H=\mathbf I\) und \(\rho=20\); jeder
-    Stream erhält \(\gamma=10\) und \(\eta=2\log_2(11)\).
-18. Zwei diagonale Subcarrier diag(1,2) und diag(2,1) bei \(\rho=8\);
-    erwartet werden (4,16), (16,4) und die analytische MI-Kompression.
-19. Fester-Precoding-Referenztest für komplexes SISO, Identitätsparität,
-    indexgenaues komplexes \(H[k]W[k]\), identische MMSE-Ausgabe zum
-    vorberechneten effektiven Kanal und 2x2 mit einem ausgewählten Stream.
-20. Ein-Stream-MRT/MRC-Test für frequenzselektives komplexes 2x1-MISO,
-    Einheitsleistung von W[k], analytischen Arraygewinn
-    \(\rho\Vert h\Vert_2^2\), gemeinsame Phasendrehung, äquivalentes
-    1x2-SIMO-MRC, exakte 1x1-Parität sowie die eindeutige Ablehnung von
-    Nullkanal und allgemeinem 2x2-MIMO.
-21. Deterministischer SVD-/Leistungsallokationstest für diagonale, unitär
-    gedrehte, frequenzselektive, rangdefiziente und gleichsinguläre Kanäle.
-    Er prüft explizite Stream-/Ranggrenzen, den relativen Rangschwellwert,
-    Phasen-/Entartungskonvention, 1x1-Parität und analytische Eigenmode-SINRs.
-    Zwei Zweimodenfälle unterhalb und oberhalb der Wasserfüllschwelle prüfen
-    aktive Moden, endliche nichtnegative Anteile, exakte Leistungserhaltung,
-    Wasserstand, KKT-Bedingungen und mindestens die Gleichleistungsrate.
-22. Mindestkanalrang eins beziehungsweise zwei für Rang-1- und orthogonale
-    2x2-Kanäle über alle Subcarrier.
-23. Spectrumadapter-Test für exaktes Rauschleistungs- und AWGN-Diversity-
-    Compensation-Mapping sowie SISO-, Identitäts- und 2x1-Precoding ohne
-    doppelte Anwendung von Rauschen, Leistung oder Arraygewinn.
-24. Deserialisierung einer alten Nachricht ohne Dimensionsfelder als
-    \(N_\mathrm{sc}\times1\times1\).
-25. Protocol-Buffer-Rundlauf einer synthetischen 2 x 2 x 2-CFR mit den
-    komplexen Werten 1-j bis 8-8j und indexgenauer Prüfung.
-
-26. Helperauswahl für exaktes MRT, quantisierte gleichleistungs-SVD mit
-    vollständiger Zustandsidentität und drei Millisekunden CSI-Alter sowie
-    räumliche Wasserfüllung. Der Fall vergleicht jedes W[k] mit der bereits
-    abgeschlossenen Fabrik, prüft Feedbackbits, Leistungsanteile und
-    Gesamtleistung, weist nach, dass Apply exakt dieselben Koeffizienten am
-    Adapter installiert, und verwirft die Auswahl nach einer
-    Orientierungsänderung.
-27. Protocol-Buffer-Rundlauf eines absichtlich umgekehrt eingegebenen
-    Zweinutzer-Snapshots. Er prüft die sortierte Nutzerfolge 3, 9, gerichtete
-    TX-/RX-Identität, gemeinsamen Zeitstempel und Frequenzraster,
-    sc/rx/tx-Indizes sowie heterogene 1x1- und 1x2-RX-Arrays bei gemeinsamem
-    Zweiantennensender.
-28. Atomare Negativmatrix für doppelte Nutzer, gemischte Zeitstempel und
-    Richtungen, abweichende Frequenzraster sowie eine RX-Geometrie, die nicht
-    zur CFR-Dimension passt. Jeder Fall wird vor Cacheverwendung als
-    `invalid_argument` abgelehnt.
-29. Fester-Downlink-MU-Referenzfall mit expliziter Nutzer-/Streamzuordnung,
-    exakter Gesamtleistung bei gleichen und ungleichen Spaltengewichten,
-    Einzelnutzerparität zu Phase 3 einschließlich 1x1, null Interferenz für
-    orthogonale Nutzer und analytischer gewünschter Leistung,
-    Inter-User-Interferenz sowie SINR für korrelierte Kanäle.
-30. Nutzerspezifischer HE-Vertrag mit zwei MCS, EESM-Beta, Link Budgets und
-    Paketgrößen. Beide effektiven SINRs und Paketwahrscheinlichkeiten werden
-    gegen direkte Aufrufe des bestehenden EESM- und ErrorRateModel-Vertrags
-    geprüft.
-31. Atomare Phase-4.2-Negativmatrix für doppelte oder lückenhafte
-    Nutzer-/Streamzuordnung, fehlende oder unbekannte Nutzer, Uplinkrichtung,
-    abweichendes Frequenzraster, fehlende oder nicht endliche SNR,
-    unvollständige HE-Eingaben, NSS-Widerspruch und Paketgröße null. Ein danach
-    ausgeführter gültiger Referenzfall weist den unveränderten Vertrag nach.
-32. Deterministische ZF-/RZF-Auswahl für orthogonale, korrelierte und
-    schlecht konditionierte Kanäle. Der Fall prüft stabile Nutzer-/Spaltenordnung
-    unabhängig von der Anforderungsreihenfolge, koeffizientengleiche
-    Wiederholung, ZF-Interferenzunterdrückung, endliches explizites RZF,
-    Gesamtleistung, Einzelnutzer-MRT-/Phase-4.2-Parität und den 1x1-Grenzfall.
-33. Atomare ZF-/RZF-Negativmatrix für mehrere Streams je Nutzer, fehlende
-    Nutzer, ungültige Regularisierung oder Rangtoleranz, Überlast, Rangverlust,
-    nicht endliche CFR und den noch nicht definierten Mehrantennenempfänger.
-    Ein gültiger Aufruf vor und nach allen Ablehnungen liefert identische
-    Koeffizienten.
-
-
-34. Nativer HE-DL-MU-Adapterfall mit umgekehrter Nutzerreihenfolge und von
-    Nutzer-IDs verschiedenen STA-IDs. Er prüft zwei MCS, NSS eins und zwei,
-    gleiche RU mit analytischer Interferenz und SINR \(5/6\), verschiedene
-    RUs mit null Interferenz und SINR 10, nutzerweise PER, Link Budget,
-    äquivalente PSD-Leistung sowie den 1x1-Grenzfall.
-35. Atomare Adapter-Negativmatrix für unbekannte und nicht adressierte Nutzer,
-    falsche Richtung und Präambel, EHT, TX-/RX-/NSS-Dimensionsfehler sowie
-    unbekannte Ergebnisnutzer. Ein installierter gültiger MU-Zustand und der
-    unveränderte SU-SINR-/PER-Pfad werden vor und nach Ablehnungen verglichen.
-36. Echter `HePpdu`-Adapterfall mit AP- und zwei STA-MACs,
-    `WIFI_PREAMBLE_HE_MU`, gemeinsamem 2x2-Precoder, unterschiedlichen
-    Pfadverlusten und positivem Empfangsgewinn. Die je STA zurückgegebene
-    skalare RU-PSD wird mit der zuvor gemeinsam berechneten Matrixreferenz
-    verglichen.
-37. Korrigierter numerischer RU-Vertrag mit gruppenweiser Precoderleistung,
-    ungleichen Spaltennormen und Leistungsbudgets, ausgewählten EESM-Tönen,
-    Invarianz außerhalb der Auswahl sowie Ablehnung ungültiger Tonlisten.
-38. Unabhängiger Runtime-RU-Fall für 242-, 106- und mittlere 26-Ton-RUs. Er
-    prüft Nulltöne, Frequenzzuordnung, fremde RU-Energie mit dem tatsächlichen
-    Precoder, das 4:1-Präambelraster und normale Mithörer-/Fremdsenderpfade.
-39. Echter Channel-/PHY-Lauf mit zwei adressierten STAs und einem Mithörer.
-    Orthogonale Nutzer dekodieren mit analytischer SINR; korrelierte Nutzer
-    erreichen die Nutzdatenphase und scheitern. Der Mithörer hält CCA busy,
-    erhält aber kein PSDU.
-
-Die eigenständige native Suite `ul-mu-mimo` ergänzt den analytischen
-Unterphase-4.7-Fall. Sie prüft den Einzelnutzervergleich mit dem bestehenden
-SU-MMSE-/MRC-Kern, orthogonale Nutzer, ZF-Rangverlust, rangdefiniertes MMSE,
-den Nah-Fern-Fall mit Referenz-SNRs 100 und 1 sowie getrennte HE-EESM-/PER-
-Abbildung für verschiedene MCS und Paketgrößen. ZF liefert im korrelierten
-Fall 75 und 0,75; MMSE liefert 87,5 und 0,752475247524752.
-
-Die eigenständige native Suite `he-ul-mu-mimo-phy-adapter` ergänzt zwei
-Unterphase-4.8-Fälle mit echten `CtrlTriggerHeader`- und `HePpdu`-Objekten.
-Der positive Fall prüft umgekehrte Empfangsreihenfolge, zwei MCS, gemeinsame
-242-Ton-RU, analytische orthogonale MMSE-SINRs 4 und 9, PER und äquivalente
-Empfangsleistung sowie die orthogonale Trennung zweier 106-Ton-RUs. Der
-Teilnahmefall weist nach, dass ein fehlender und ein um eine Nanosekunde
-verspäteter Nutzer nicht detektiert und getrennt gemeldet werden. Eine
-fremde Trigger-UID wird atomar abgelehnt.
-
-Die eigenständige native Suite `sionna-mimo-csi-feedback` ergänzt zwei Fälle
-für Unterphase 3.4. Der Feedbackfall prüft HE und EHT, beide SU-Codebücher,
-Bitbreiten und Payloadgrößen, exakt rekonstruierte Grenzindizes, deterministische
-Wiederholung, den allgemeinen 3x2-Mehrstromfall, Leistungsrenormierung,
-Phasen-/Subraumfehler sowie die Ablehnung nicht semi-unitärer Wasserfüllungs-
-Precoder und ungültiger Indizes. Der Alterungsfall prüft Nullalter, getrennte
-CSI- und Sende-CFR, Rasterung mit Aktualisierungsintervall und Rückmeldedauer,
-statische und orthogonal gedrehte Kanäle, den daraus folgenden SINR-/PER-Abfall,
-frische CSI, vollständige Zustandsidentität und den unveränderten 1x1-Fall.
-
-Die sieben reinen Python-Vertragstests prüfen Standard- und explizite
-Arraykonfiguration, bytegleiche 1x1-Serialisierung, die sc/rx/tx-Reihenfolge
-einer synthetischen 2x2-CFR, die gemeinsame MIMO-Normalisierung sowie die
-legacy-kompatible und explizite Knotenorientierung. Zwei Phase-4.1-Fälle
-ergänzen denselben Zweinutzer-Rundlauf und die Negativmatrix für Identität,
-Richtung, Zeitpunkt, Frequenzraster und heterogene RX-Geometrien. Diese
-Tests benötigen weder Raytracing, ZMQ noch eine GPU. Die analytischen
-Vergleiche des numerischen Kerns verwenden weiterhin eine absolute Toleranz
-von 1e-10; dies gilt auch für Identitäts-Precoding und synthetische
-\(H[k]W[k]\)-Referenzen sowie MRT-/MRC- und SVD-Eigenmode-SINRs.
-Precoderleistung, Phaseninvarianz, effektiver MRT-Kanal, deterministische
-SVD-Basis, Leistungsanteile, Wasserstand, KKT-Gleichheit und die neue
-Feedback-Leistungsidentität werden innerhalb 1e-12 geprüft. Die
-Link-Budget-/EESM-Vergleiche verwenden ebenfalls 1e-12.
-Die Phase-4.2-Parität und Post-MMSE-SINR verwenden ebenfalls $10^{-10}$;
-gewünschte Leistung, Inter-User-Interferenz, Precoderleistung, EESM und
-ErrorRateModel-Parität werden innerhalb $10^{-12}$ geprüft.
-Phase 4.3 prüft ZF-Interferenz und Precoderleistung innerhalb $10^{-12}$ sowie
-Einzelnutzer-/1x1-SINR innerhalb $10^{-10}$; deterministische Wiederholungen
-werden koeffizientengenau verglichen. Phase 4.7 prüft ZF-/MMSE-SINR und
-Einzelnutzerparität innerhalb $10^{-10}$ sowie Interferenz, EESM und PER
-innerhalb $10^{-12}$.
-Phase 4.4 prüft gleiche-RU-Interferenz, analytische SINR, EESM/PER,
-Link Budget und äquivalente Leistung innerhalb $10^{-12}$. Die direkte
-HE-MU-PPDU-Integration verwendet relative $10^{-10}$. Der unabhängige
-Runtime-RU-Test vergleicht EESM/Spektrum innerhalb $10^{-4}$; diese Grenze
-bleibt deutlich unter dem Abstand verschiedener Ton- oder RU-Zuordnungen.
-Exakte Invarianz-, Nullenergie-, Adressierungs- und PHY-Ereignisbedingungen
-werden separat geprüft.
-
-Die eigenständige native Suite `dl-mu-mimo-runtime` ergänzt zwei schnelle
-Fälle für Unterphase 4.5. Der Auswahlfall prüft feste und
-korrelationsbasierte Gruppen, stabile Nutzer-/STA-ID-/RU-/NSS-Zuordnung,
-lexikographische Gleichstandsauflösung, direkte ZF-/RZF-Parität,
-Gesamtleistung, Aktualisierungsraster, Rückmeldedauer, CSI-Alter und die
-exakte Installation im Phase-4.4-Adapter. Der Negativfall prüft EHT, Uplink,
-falschen AP, fehlende Bindings, unterschiedliche RUs, mehrere Streams,
-falsche und zukünftige Zeitpunkte, quantisierte MU-Rückmeldung,
-SU-Precoder-Rekonstruktion, Überlast, Rangverlust, Gruppen-/Zeit-Mismatch und
-atomare Ablehnung eines älteren Ersatzes.
-
-Der reale Server-Integrationstest konfiguriert 1x2-PlanarArrays an TX und RX,
-führt Sionna RT auf der CPU aus und prüft die Form 2 x 2 x 256, 1024 komplexe
-Werte und mittlere normierte Leistung eins. Die übrigen sieben Servertests
-decken den unveränderten 1x1-Pfad, Mobilität, Kohärenzzeit und Mehrnutzer-
-Anfragen ab.
-
-Die ExampleAsTest-Suites enthalten nun zwölf Integrationsprozesse. Die fünf
-bestehenden Prozesse führen 1x1, Vollrang-2x2, Rang-1-2x2,
-Identitäts-Precoding und 2x1-Streamauswahl über UDP/SpectrumWifiPhy aus und
-prüfen widersprüchliches NSS, fehlendes MCS-Beta sowie den
-CFR-/PHY-Dimensionsguard. Beamforming ist dabei nicht länger pauschal
-reserviert.
-
-Drei neue positive Prozesse führen das Phasenbeispiel mit idealer Auswahl,
-grob quantisiertem und drei Millisekunden altem CSI sowie räumlicher
-Wasserfüllung vollständig auf der CPU aus. Die Referenzlogs vergleichen alle
-maschinenlesbaren Felder. Vier neue negative Prozesse prüfen fehlende
-SelectPrecoding-Auswahl, Wasserfüllung mit Quantisierung, MRT mit Alterung und
-einen nicht zum Aktualisierungsraster passenden CSI-Zeitstempel. Sie enden
-jeweils früh mit Status 2 und einer stabilen configuration_error-Zeile.
-
-### 7.1 Ausgeführte CPU-Validierung
-
-Am 15. August 2026 wurden nach Abschluss der Unterphase 3.5 folgende Prüfungen
-auf einem CPU-System erfolgreich ausgeführt:
-
-- gezielter Build von Bibliothek, nativer Testsuite, neuem
-  Precoding-Vergleich und bestehendem SU-MIMO-Beispiel unter GCC 13.3
-- native ns-3-Suite sionna: 26 von 26 Fällen bestanden. Der neue Helperfall
-  vergleicht MRT und SVD einschließlich Feedback, Alterung und Wasserfüllung
-  direkt mit den bereits vorhandenen wertbasierten Fabriken, prüft die
-  installierten Koeffizienten und Leistungsanteile sowie die Invalidierung
-  einer alten Auswahl. Der bestehende SVD-/Leistungsallokationsfall prüft
-  zwei frequenzselektive diagonale Moden,
-  unitäre Rotation, gleiche Singularwerte, 1x1-Parität, explizite
-  Stream-/Rangfehler und nicht endliche Eingaben. Wasserfüllung aktiviert bei
-  \(\rho=0{,}5\) nur die starke Mode und bei \(\rho=4\) beide Moden mit den
-  analytischen Anteilen 0,59375 und 0,40625; Leistung, Wasserstand,
-  KKT-Gleichheit und ideale Rate stimmen mit den Referenzen überein. Die
-  bestehenden Phase-1-, Phase-2- und Phase-3.1-/3.2-Fälle bleiben bestanden
-- native ns-3-Suite sionna-mimo-csi-feedback: zwei von zwei Fällen bestanden;
-  deterministische HE-/EHT-Quantisierung und Rekonstruktion, Leistungs- und
-  Fehlerdiagnostik, allgemeines 3x2-SU-Feedback sowie CSI-Alterung mit
-  expliziter Zeit- und Zustandsidentität stimmen mit den analytischen
-  Referenzen überein. Der Alterungstest weist zusätzlich den erwarteten
-  SINR-/PER-Verlust bei orthogonal gedrehtem Sendekanal nach
-- SISO-Paritätsmatrix: alle 108 Kombinationen stimmen innerhalb 1e-12 mit der
-  direkt aufgerufenen ns-3-Fehlermodellschnittstelle überein
-- frequenzselektive Monotonitätsmatrix: alle 312 PER-Werte bestanden
-- Reproduzierbarkeit: 20 identische 2x2-Aufrufe mit exakt gleichen Ergebnissen
-- ExampleAsTest sionna-example-sumimo-minimal: ein von einem Fall bestanden;
-  Vollrang-2x2 erreicht 134,3904 statt 68,1408 Mbit/s bei 1x1, Rang-1-2x2
-  erreicht bei PER 1 erwartungsgemäß 0 Mbit/s; Identitäts-Precoding
-  reproduziert die analytischen Vollrangwerte und die 2x1-Auswahl erreicht
-  23,010300 dB bei voller Gesamtleistung
-- ExampleAsTest sionna-example-sumimo-precoding: drei von drei Prozessen
-  bestanden; idealer Vergleich, grob quantisiertes und drei Millisekunden
-  altes CSI sowie Wasserfüllung liefern die vollständigen stabilen
-  Diagnostikzeilen und validation=PASS
-- ExampleAsTest sionna-example-sumimo-precoding-negative: vier von vier
-  Prozessen bestanden; fehlende Precoder-Auswahl, Wasserfüllung mit
-  Quantisierung, MRT mit Alterung und ein off-grid CSI-Zeitstempel liefern
-  jeweils die erwartete configuration_error-Zeile
-- ExampleAsTest sionna-example-mimo-helper-configuration-negative: drei von
-  drei Fällen bestanden; ungültiges NSS, nicht unterstütztes MU-MIMO und
-  fehlendes MCS-Beta brechen jeweils früh mit Status 2 und eindeutiger Meldung
-  ab
-- ExampleAsTest sionna-example-mimo-helper-runtime-negative: ein von einem
-  Fall bestanden; eine helperkonfigurierte 2x2-PHY mit 1x1-CFR erreicht den
-  erwarteten Dimensionsguard im echten SpectrumWifiPhy-Laufzeitpfad
-- reine Python-Vertragssuite: fünf von fünf Fällen in 0,001 s bestanden; der
-  separate Legacy-Importlauf bestätigte Sionna 1.2.1, Mitsuba 3.7.1,
-  NumPy 1.26.4, TensorFlow im CPU-Modus ohne GPU und ZeroMQ
-- gesamte Sionna-CPU-Serversuite: acht von acht Fällen in 153,015 s bestanden;
-  der reale 2x2-Fall lief in 1,6164 s, lieferte 2 x 2 x 256 und erfüllte die
-  Normalisierung innerhalb 1e-6
-- P2P-End-to-End-Test example-sionna-sensing im unveränderten 1x1-Modus:
-  drei 1 x 1 x 3072-CFR-Antworten, zwei empfangene UDP-Pakete zu je 1024 Byte
-  und Cache-Hit-Rate 0,993056
-
-### 7.2 Migration und Validierung mit Sionna 2.0.1
-
-Am 20. August 2026 wurde die Python-Serverumgebung auf Sionna 2.0.1 und
-Sionna RT 2.0.1 aktualisiert. Die reproduzierbare Abhängigkeitsbasis lautet:
-
-- `requirements.txt` fixiert Sionna 2.0.1, Sionna RT 2.0.1,
-  Mitsuba 3.8.0, Dr.Jit 1.3.1 und PyTorch 2.9.1; die von Sionna geforderte
-  NumPy-Untergrenze ist 2.2.6.
-- `requirements_cpuonly.txt` wählt zusätzlich das offizielle CPU-Rad
-  PyTorch 2.9.1+cpu.
-- TensorFlow wurde aus beiden Requirements und aus dem Server entfernt.
-  Der Server erkennt den tatsächlich von Sionna RT gewählten
-  Mitsuba-Variantennamen und unterscheidet darüber CUDA- und LLVM-Ausführung.
-- Der ns-3-Seed wird bei beiden Raytracing-Pfaden nun mit `seed` explizit
-  an `PathSolver` weitergegeben. Damit steuert der Simulationsseed auch die
-  stochastische Strahlabtastung; zuvor blieb dort implizit Sionnas
-  Standardwert aktiv.
-- `Paths.cir()`, `Paths.cfr()`, `PlanarArray` und `PathSolver` behalten
-  in Sionna RT 2.0.1 die hier verwendete API. Die CFR-Dimension
-  [num_rx, num_rx_ant, num_tx, num_tx_ant, num_time_steps, num_subcarriers]
-  und damit der bestehende sc/rx/tx-Datenvertrag bleiben unverändert.
-
-Die aktualisierte CPU-Umgebung bestand folgende Prüfungen:
-
-- strikte Importprüfung für Sionna 2.0.1 und Sionna RT 2.0.1 sowie
-  Mitsuba 3.8.0, Dr.Jit 1.3.1, NumPy 2.5.2, PyTorch 2.9.1+cpu und ZeroMQ
-- Python-Vertragssuite: fünf von fünf Fällen in 0,003 s bestanden
-- gesamte Sionna-CPU-Serversuite: acht von acht Fällen in 155,993 s bestanden;
-  der reale MIMO-Fall lieferte auf dem LLVM-Backend erneut eine endliche,
-  gemeinsam über alle Antennenpaare normalisierte 2 x 2 x 256-CFR
-- native ns-3-Suite `sionna`: 26 von 26 Fällen bestanden
-- native ns-3-Suite `sionna-mimo-csi-feedback`: zwei von zwei Fällen bestanden
-
-Damit ist die Sionna-RT-Schnittstelle für 1x1 und 2x2 unter 2.0.1 validiert.
-Der Wechsel von TensorFlow zu PyTorch betrifft den vorhandenen RT-Kanalpfad
-nicht; TensorFlow ist für ns3sionna nach der Migration keine
-Runtimeabhängigkeit mehr.
-
-Der ältere Beispielpfad example-sionna ist in der unveränderten Basis defekt:
-Er startet standardmäßig Mode 3 mit Submode 1, berechnet aber keinen
-Look-ahead-Zeitpunkt. Dadurch wird kein Receiver angelegt und Sionna meldet
-ValueError: Scene has no receivers. Der explizite P2P-Beispielpfad ist davon
-nicht betroffen. Eine Korrektur gehört in eine eigene kleine Baseline-Subphase.
-
-### 7.3 Validierung der Unterphase 4.1
-
-Am 20. August 2026 wurden nach der Implementierung von Unterphase 4.1
-folgende gezielte Prüfungen erfolgreich ausgeführt:
-
-- Build des Ziels `sionna-test` einschließlich neu erzeugter
-  Protocol-Buffer-Bindings
-- native ns-3-Suite `sionna` mit allen 28 registrierten Fällen; die zwei neuen
-  Fälle decken Rundlauf, Sortierung, Identität, Richtung, heterogene
-  RX-Dimensionen und die atomare Negativmatrix ab
-- reine Python-Vertragssuite mit sieben von sieben Fällen in 0,004 s
-- gesamte Sionna-CPU-Serversuite mit acht von acht Fällen in 171,865 s,
-  einschließlich der vorhandenen Mehrnutzer-, 1x1- und 2x2-Pfade
-- unveränderte SU-Suites `sionna-mimo-csi-feedback`,
-  `sionna-example-sumimo-minimal` und
-  `sionna-example-sumimo-precoding`; alle Fälle bestanden
-- `sionna-example-mimo-helper-configuration-negative` mit allen drei Fällen;
-  insbesondere bleibt der MU-MIMO-Modus des Helpers abgelehnt und nimmt damit
-  Unterphase 4.2 nicht vorweg
-
-### 7.4 Validierung der Unterphase 4.2
-
-Am 21. August 2026 wurden nach der Implementierung von Unterphase 4.2
-folgende Prüfungen auf der CPU-Referenzplattform erfolgreich ausgeführt:
-
-- gezielter Build des Ziels `sionna-test` mit den vier neuen nativen
-  Quelldateien
-- native ns-3-Suite `sionna` mit allen 31 registrierten Fällen; die drei
-  neuen Fälle decken den festen MU-Precoder, Einzelnutzer- und 1x1-Parität,
-  orthogonale und korrelierte Referenzkanäle, Gesamtleistung, nutzerweise
-  EESM/PER und die Negativmatrix ab
-- reine Python-Vertragssuite mit sieben von sieben Fällen in 0,005 s; damit
-  bleiben Serialisierung, Snapshotordnung und heterogene RX-Dimensionen
-  unverändert
-- unveränderte Suite `sionna-mimo-csi-feedback` erfolgreich
-- unveränderte ExampleAsTest-Suites `sionna-example-sumimo-minimal`,
-  `sionna-example-sumimo-precoding` mit allen drei positiven Prozessen,
-  `sionna-example-sumimo-precoding-negative`,
-  `sionna-example-mimo-helper-configuration-negative` und
-  `sionna-example-mimo-helper-runtime-negative` erfolgreich
-- `git diff --check` ohne Befund
-
-Die Server- und Raytracing-Suites wurden bewusst nicht erneut ausgeführt:
-Unterphase 4.2 ändert weder Python noch Protocol Buffers, Serialisierung,
-Batching, Cache, ZMQ oder Sionna RT. Die schnelle Python-Vertragssuite und die
-nativen Phase-4.1-Fälle prüfen die unveränderten Grenzen direkt.
-### 7.5 Validierung der Unterphase 4.3
-
-Am 21. August 2026 wurden nach der Implementierung von Unterphase 4.3
-folgende Prüfungen auf der CPU-Referenzplattform erfolgreich ausgeführt:
-
-- gezielter Build des Ziels `sionna-test`; die Änderung bleibt auf die
-  bestehenden Phase-4.2-Quell-/Headerdateien und die native Testsuite begrenzt
-- native ns-3-Suite `sionna` mit allen 33 registrierten Fällen in 0,024 s;
-  die zwei neuen Fälle decken orthogonale, korrelierte, schlecht konditionierte,
-  überlastete und rangdefiziente Kanäle, ZF-Unterdrückung, endliches
-  deterministisches RZF, Leistung, Ordnung, Regularisierung, Mehrstrom-
-  ablehnung sowie Einzelnutzer-/1x1-/Phase-4.2-Parität ab
-- reine Python-Vertragssuite mit sieben von sieben Fällen in 0,003 s; damit
-  bleiben Serialisierung, Snapshotordnung und heterogene RX-Dimensionen
-  unverändert
-- unveränderte Suite `sionna-mimo-csi-feedback` erfolgreich
-- unveränderte ExampleAsTest-Suites `sionna-example-sumimo-minimal`,
-  `sionna-example-sumimo-precoding` mit allen drei positiven Prozessen,
-  `sionna-example-sumimo-precoding-negative`,
-  `sionna-example-mimo-helper-configuration-negative` und
-  `sionna-example-mimo-helper-runtime-negative` erfolgreich
-- `git diff --check` ohne Befund
-
-Server- und Raytracing-Suites wurden bewusst nicht erneut ausgeführt:
-Unterphase 4.3 ändert weder Python noch Protocol Buffers, Serialisierung,
-Batching, Cache, ZMQ, Sionna RT oder einen Serverpfad. Die schnelle
-Python-Vertragssuite und die vollständige native Suite prüfen die berührten
-und unveränderten Grenzen direkt.
-
-### 7.6 Validierung der Unterphase 4.4
-
-Am 3. September 2026 wurden nach der Implementierung von Unterphase 4.4
-folgende Prüfungen auf der CPU-Referenzplattform erfolgreich ausgeführt:
-
-- gezielter Build des Ziels `sionna-test`
-- direkte native Suite `sionna` mit allen 36 registrierten Fällen in 0,048 s;
-  die drei neuen Fälle decken STA-ID-/Nutzerzuordnung, gleiche und verschiedene
-  RUs, MCS/NSS, analytische SINR/PER, Leistung, Dimensions- und
-  Adressierungsablehnungen, SU-/1x1-Parität sowie einen echten HE-MU-PPDU ab
-- `./test.py -s sionna --verbose` mit einem von einem Suite-Lauf in 3,77 s
-- reine Python-Vertragssuite mit sieben von sieben Fällen in 0,005 s; damit
-  bleiben Serialisierung, Snapshotordnung und heterogene RX-Dimensionen
-  unverändert
-- unveränderte Suite `sionna-mimo-csi-feedback` mit einem von einem Lauf in
-  3,54 s
-- unveränderte ExampleAsTest-Suites `sionna-example-sumimo-minimal` in
-  18,69 s, `sionna-example-sumimo-precoding` in 37,52 s,
-  `sionna-example-sumimo-precoding-negative` in 4,28 s,
-  `sionna-example-mimo-helper-configuration-negative` in 3,82 s und
-  `sionna-example-mimo-helper-runtime-negative` in 5,08 s; jeweils ein von
-  einem Lauf erfolgreich
-- `git diff --check` ohne Befund
-
-Server- und Raytracing-Suites wurden bewusst nicht erneut ausgeführt:
-Unterphase 4.4 ändert weder Python, Protocol Buffers, Serialisierung, Batching,
-Cache, ZMQ, Sionna RT noch einen Serverpfad. Die schnelle Python-Vertragssuite,
-die native Suite und der echte HE-MU-PPDU-Adapterfall prüfen die berührten und
-unveränderten Grenzen direkt.
-
-### 7.7 Validierung der Unterphase 4.5
-
-Am 3. September 2026 wurden nach der Implementierung von Unterphase 4.5
-folgende Prüfungen auf der CPU-Referenzplattform erfolgreich ausgeführt:
-
-- gezielter Build des Ziels `sionna-test`
-- neue native Suite `dl-mu-mimo-runtime` mit beiden schnellen Fällen; feste
-  und korrelationsbasierte Auswahl, ZF/RZF, Scheduleridentität,
-  Zeitdiagnostik und die vollständige Negativmatrix bestanden
-- native Suite `sionna` mit allen 36 bestehenden Fällen erfolgreich
-- unveränderte Suite `sionna-mimo-csi-feedback` erfolgreich
-- unveränderte ExampleAsTest-Suites `sionna-example-sumimo-minimal`,
-  `sionna-example-sumimo-precoding`,
-  `sionna-example-sumimo-precoding-negative`,
-  `sionna-example-mimo-helper-configuration-negative` und
-  `sionna-example-mimo-helper-runtime-negative` jeweils erfolgreich
-- reine Python-Vertragssuite mit sieben von sieben Fällen in 0,006 s
-- `git diff --check` ohne Befund
-
-Server- und Raytracing-Suites wurden bewusst nicht erneut ausgeführt:
-Unterphase 4.5 ändert weder Python, Protocol Buffers, Serialisierung,
-Batching, Rohkanalcache, ZMQ, Sionna RT noch einen Serverpfad.
-
-### 7.8 Korrektur der festen Kohärenzzeit
-
-Der Server konvertiert `fixed_coherence_time_ms` einmalig an der
-Konfigurationsgrenze in `fixed_coherence_time_ns`:
-
-    T_fixed,ns = T_fixed,ms * 1 000 000
-
-Alle drei festen Zeitpfade verwenden diese Nanosekundendauer. Null aktiviert
-weiterhin die dynamische Berechnung. Die neue AST-basierte Vertragssuite prüft
-die tatsächliche Konfigurationszuweisung sowie alle drei festen und dynamischen
-Zweige ohne Raytracing. Die vollständige Python-/CPU-Serversuite bestand am
-11. September mit allen 19 Fällen in 229,102 s. Sie umfasst Datenvertrag,
-deterministische Mobilität, feste und dynamische Kohärenzzeit sowie reale
-1x1-/2x2-CFRs. Die Serverfixtures verwenden 5 ms statt des früheren Testwerts
-100000 ms. Diese Korrektur wurde mit Commit `8c112b6` eingecheckt.
-
-### 7.9 Erneute Validierung der korrigierten Unterphase 4.4
-
-Am 12. September 2026 wurden nach Abschluss der Korrekturen folgende Prüfungen
-auf derselben CPU-Referenzplattform erfolgreich ausgeführt:
-
-- Build des Ziels `sionna-test` einschließlich der neuen nativen Testdateien
-- `dl-mu-mimo-ru`: Spaltenleistungen 1,5/0,5 bei gleichen und ungleichen
-  RU-Budgets, relative Gewichte innerhalb derselben RU, Ablehnung einer Gruppe
-  ohne aktive Leistung, der analytische EESM-Gegenfall `[10,0]`, Invarianz
-  außerhalb der RU sowie ungültige Tonindizes
-- `he-dl-mu-spectrum-ru`: unabhängig festgelegte belegte Tonbereiche für
-  Vollband-242-, getrennte 106- und zweigeteilte mittlere 26-Ton-RUs;
-  DC-/Null-/Guardausschluss, Frequenzselektivität, Invarianz außerhalb der RU,
-  tatsächliche `H W`-Energie einer fremden RU, 312,5-/78,125-kHz-Abbildung der
-  gemeinsamen Präambel, atomare Zustandsablehnung sowie physikalische Pfade
-  für Mithörer und einen anderen AP
-- native Suite `sionna` mit allen 37 Fällen; der neue Fall sendet zwei normale
-  HE-DL-MU-PPDUs über `MultiModelSpectrumChannel` an zwei adressierte Stationen
-  und einen Mithörer. Beide Stationen dekodieren den orthogonalen Fall mit der
-  unabhängig berechneten PHY-SINR, erreichen im korrelierten Fall die
-  Nutzdatenphase und melden einen Empfangsfehler. Der Mithörer hält CCA busy,
-  dekodiert aber kein PSDU. Gemeinsame Nicht-HE- und HE-Portionen werden damit
-  im echten PHY-Ablauf erfasst.
-- unveränderte Suite `dl-mu-mimo-runtime`; Phase-4.5-Auswahl, ZF/RZF,
-  Scheduleridentität und Negativmatrix bestanden
-- unveränderte Suite `sionna-mimo-csi-feedback` erfolgreich
-- unveränderte ExampleAsTest-Suites `sionna-example-sumimo-minimal`,
-  `sionna-example-sumimo-precoding`,
-  `sionna-example-sumimo-precoding-negative`,
-  `sionna-example-mimo-helper-configuration-negative` und
-  `sionna-example-mimo-helper-runtime-negative` jeweils erfolgreich
-- vollständige Python-/CPU-Serversuite mit allen 19 Fällen, einschließlich
-  realer 2x2-CFR, erfolgreich
-- `git diff --check` ohne Befund
-
-Damit ist das Abnahmekriterium der Unterphase 4.4 nach der Korrektur erfüllt.
-Die Gruppenrechnung wird weiterhin einmal je adressiertem Empfänger ausgeführt;
-diese bekannte Leistungseinschränkung ändert die funktionale Abnahme nicht.
-Uplink und wissenschaftliche EESM-Kalibrierung bleiben spätere Unterphasen;
-der Downlink-Helper und Scheduler gehören seit Unterphase 4.6 zum getesteten
-CPU-Pfad.
-
-### 7.10 Validierung der Unterphase 4.6
-
-Am 13. September 2026 wurden auf der CPU-Referenzplattform folgende Prüfungen
-erfolgreich ausgeführt:
-
-- `./ns3 build sionna-test ns3_wifi_mumimo ns3_wifi_sumimo_minimal
-  ns3_wifi_sumimo_precoding`
-- die nativen Suites `sionna`, `dl-mu-mimo-runtime`, `dl-mu-mimo-ru`,
-  `he-dl-mu-spectrum-ru` und `sionna-mimo-csi-feedback`
-- die ExampleAsTest-Suites für SU-Minimal, SU-Precoding, dessen Negativfälle,
-  Helper-Konfiguration, Helper-Laufzeit und `sionna-example-mumimo`; der neue
-  MU-Vergleich bestand in 206,905 s mit dem stabilen Referenzlog
-- `./ns3 run "ns3_wifi_mumimo --eesmBetaLinear=2 --rzfAlpha=0.25 --verify=1"`;
-  die Ausgabe endete mit `validation=passed methods=4 channels=2 timings=2`
-- `conda run -n sionna-venv python tests/test_imports.py` sowie die Python-
-  Vertragstests für Datenvertrag, deterministische Mobilität, Kohärenzzeit und
-  Server-Unit-Tests. Die Umgebung meldete Sionna/Sionna RT 2.0.1, Mitsuba 3.8.0
-  mit `llvm_ad_mono_polarized`, PyTorch 2.9.1+cpu und keine CUDA-Laufzeit.
-
-Der MU-Pfad verändert weder Python, Protocol Buffers, Cache-Serialisierung noch
-den Server. Ein optionaler RTX-3060-Raytracing-Lauf bleibt daher eine Regression
-des bestehenden Pfads und keine Voraussetzung für die CPU-Abnahme.
-
-### 7.11 Validierung der Unterphase 4.7
-
-Am 13. September 2026 wurden auf der CPU-Referenzplattform folgende
-Prüfungen erfolgreich ausgeführt:
-
-- gezielter Build von `libsionna` und `libsionna-test`; die beiden neuen
-  Uplink-Quelldateien und die eigenständige Testsuite wurden übersetzt und
-  gelinkt
-- `./test.py --no-build -s ul-mu-mimo`: eine von einer Suite bestanden. Der
-  analytische Fall prüft beide Detektoren im Einzelnutzergrenzfall,
-  orthogonale Nutzer, ZF-Rangverlust, rangdefiniertes MMSE, Nah-Fern-SNRs 100
-  und 1 sowie getrennte HE-EESM-/PER-Abbildung
-- die Regressionen `sionna`, `dl-mu-mimo-runtime`, `dl-mu-mimo-ru`,
-  `he-dl-mu-spectrum-ru` und `sionna-mimo-csi-feedback`: jeweils eine von
-  einer Suite bestanden, ohne Fehler, Überspringen oder Absturz
-- `git diff --check` ohne Befund
-
-Der neue Kern ändert weder Python, Protocol Buffers, Cache, Server, Scheduler
-noch SpectrumWifiPhy. Diese Pfade bleiben für die koordinierte
-Uplink-Integration der Unterphase 4.8 unverändert.
-
-### 7.12 Validierung der Unterphase 4.8
-
-Am 14. September 2026 wurden auf der CPU-Referenzplattform folgende
-Prüfungen erfolgreich ausgeführt:
-
-- `./ns3 build sionna-test ns3_wifi_mumimo`; Adapter, Tests und erweitertes
-  Phasenbeispiel wurden übersetzt und gelinkt
-- `he-ul-mu-mimo-phy-adapter`: beide Fälle bestanden. Echte HE-Basic-Trigger-
-  und HE-TB-Objekte liefern für eine gemeinsame 242-Ton-RU die analytischen
-  MMSE-SINRs 4 und 9; getrennte 106-Ton-RUs bilden zwei Gruppen. Fehlende und
-  um eine Nanosekunde verspätete STAs werden getrennt gemeldet, eine fremde
-  Trigger-UID wird abgelehnt.
-- die nativen Regressionen `sionna`, `ul-mu-mimo`, `dl-mu-mimo-runtime`,
-  `dl-mu-mimo-ru`, `he-dl-mu-spectrum-ru` und
-  `sionna-mimo-csi-feedback`: jeweils eine Suite bestanden, ohne Fehler,
-  Überspringen oder Absturz
-- die unveränderten ExampleAsTest-Suites für SU-Minimal, SU-Precoding, dessen
-  Negativfälle sowie Helper-Konfiguration und Helper-Laufzeit: jeweils
-  erfolgreich
-- `sionna-example-mumimo`: der normale Referenzloglauf bestand in 221,483 s.
-  Das ideale orthogonale Uplinkbeispiel liefert bei MCS 5 je Nutzer die
-  SINR 10000 und PER null. Sequenzielles SU erreicht 50 Mbit/s, gleichzeitiges
-  UL-MU 100 Mbit/s und damit exakt den Faktor 2. Der Nah-Fern-Fall liefert
-  75 und 0,75; ZF lehnt Rangverlust ab, MMSE bleibt mit SINR 0,5 definiert.
-- vollständige Python-/CPU-Serversuite mit allen 19 Fällen in 191,753 s,
-  einschließlich Datenvertrag, deterministischer Mobilität, Kohärenzzeit und
-  realer 2x2-CFR, erfolgreich
-- `git diff --check` ohne Befund
-
-Damit ist das Abnahmekriterium der Unterphase 4.8 erfüllt. Der Adapter bindet
-die reale Trigger-/HE-TB-Metadatenebene an den unveränderten Uplinkkern; die
-weiterhin idealisierte Synchronisation bleibt in API, Beispielausgabe und
-Modellgrenzen ausdrücklich sichtbar.
-
-### 7.13 Phase-5-Ergebnisse und verbleibende Grenzen
-
-Die folgenden Werte stammen aus den dokumentierten CPU-Läufen vom
-25. September bis 7. Oktober 2026; historische Messdaten bleiben unverändert.
-
-| Prüfung | Ergebnis | Gültigkeitsgrenze |
-| --- | --- | --- |
-| 5.1: HE MCS 0, BCC, 32 Byte, 1x1, 20 MHz, 800 ns GI | Beta 1,0383687667; Offset −0,4958921206 dB; AWGN-MAE 0,013024, selektive MAE 0,054886 | erfüllt 0,05/0,10; selektiv verfehlt 0,05; ideales Timing/perfekte RX-CSI, drei Zweitapkanäle |
-| R2, 7. Oktober: Pilot im tatsächlichen HE-SU-Empfang | Profil-/Kontext-/Fehlermodelltests, flache und selektive PHY-Rezeption, Chunkaufteilung und Ablauf bestanden | explizite Installation, nicht aggregierte 32-Byte-PSDU; keine neue Link-Level-Kalibrierung |
-| 5.2.1: Abstand/Orientierung | zwölf 2x2-Fälle, byteidentische Wiederholungen, Rang zwei an allen Tönen | feste Szene/Geometrien, MMSE-/MI-Diagnostik |
-| 5.2.2: Samplekonvergenz | alle zwölf 100000/1000000-Paare bestehen; 10000 Samples scheitern bei Fall 03/Seed 43 | vier Links, drei Seeds; endliche Referenz, keine allgemeine Konvergenzgarantie |
-| 5.2.3: Cache/IPC | 64/256/1024 Töne, fünf TX/RX-Formen, 1/16/64 Links; exakte Daten-/RPC-/Payloadprüfungen bestanden | eingefrorene lokale Prozess-IPC, kein Live-RT/PHY-Nachweis |
-| 5.2.4/5.2.5: getrennte Abstände/CSI-Alter | 42 bzw. 24 initiale RT-Traces; Wiederholungen, Referenzrechnung und statische Kontrollen bestanden | Rohdaten lokal/unversioniert; analytische Rotation belegt keinen physikalischen Doppler |
-| R3: Kopier-/Eigentumsprüfung | großer Matrix-/Loss-Median um 4,81 %/98,87 % verbessert; Matrixziel 20 % verfehlt; kleine Default-Regressionsgrenze 1,10 erfüllt | instrumentierte lokale Baseline, keine universelle Latenzgarantie |
-| R3: Zeit-/Link-/Look-ahead-Sweep | 18 Fälle, 54 Prozesspaare, 6912 Epochen, 52200 RPCs; maximale Retention 557056 Byte; ungecacht null | 128 Epochen je Prozess; zwei zusätzliche 1024-Epochen-Läufe bestehen |
-| R1, 7. Oktober | sieben frische Seed-Traces, verschobener 20-Dateien-Prüfsatz frisch reproduziert; 129 Studienartefakte verifiziert; strikter Lockcheck | native Conda-CPU-Abnahme, keine Container-/GPU-Freigabe |
-| R4, 7. Oktober | 42 frische Prozesspaare, 21 Cachekontrollen, 1890 RPCs und 912 erfolgreiche PHY-Rezeptionen | instrumentiertes lokales LLVM; feste Geometrie und Diagnose-Beta, keine GPU-/PER-Freigabe |
-| CPU-Regressionen, 7. Oktober | 57 Sionna- und 35 Wi-Fi-Fälle; 70 Python-Tests bestanden, zwei optionale Exporttests ausgelassen | drei frische RT-Tests separat; hosted CI/CUDA hier nicht ausgeführt |
-
-Die versionierten Referenzen stehen unter
-`data/phase5_2_spacing_orientation/`, `data/phase5_2_sample_convergence/`,
-`data/phase5_2_cache_ipc/` und in den drei `data/he_mcs0_bcc_32_*`-Dateien.
-Sie enthalten Pläne, Konfigurationen, Rohdaten/Hashes und Validierungsurteile.
-5.2.4/5.2.5 sind zusätzlich als vollständige lokale Bundles im Artefaktkatalog zugänglich. Die jüngsten Cache-Messungen liegen unter
-`/tmp/r3-copy-*`, `/tmp/r3-workload-final` und `/tmp/r3-workload-long`;
-temporäre Pfade sind kein portables Reproduktionspaket.
-
-R1, R3, R4 und R5 sind im jeweils festgelegten nativen CPU-Umfang abgeschlossen. Phase 5 insgesamt bleibt
-offen: physikalische Alterung und die CPU/GPU-CI-/Backendabnahme. Zusätzliche MCS, Codearten, Paketgrößen,
-MIMO-/MU-Profile und physikalischer Doppler besitzen weiterhin keine Freigabe.
-
-Am 7. Oktober 2026 bestanden im bestehenden nativen Conda-CPU-Environment:
-
-- gezielte Neubauten von Tests und beiden betroffenen Benchmarks nach
-  Protobuf-/C++-Konfigurationsänderungen;
-- strikte Umgebungsprüfung ohne Pinabweichung und tatsächliches
-  `llvm_ad_mono_polarized`;
-- sieben frische 10000-Sample-Traces: wiederholte Tupel (Run 1 und Run 2)
-  liefern byteidentische Kanäle; alternative Runs/Streambereiche leiten andere
-  Seeds ab; Run 1/RT-ID 0 erhält 42/43/44;
-- verschobener repräsentativer Bundle: 20 Dateien verifiziert, frisches RT
-  und eingefrorener Replay mit unabhängiger NumPy-Referenz bestanden; der
-  ursprüngliche Szenenpfad war für den RT-Replay nicht verfügbar;
-- Bundle der lokalen 5.2.4/5.2.5-Studien: 129 Dateien unverändert verifiziert,
-  je ein nativer Replay bestanden; historische Ausführung bleibt unbekannt;
-- etablierte CPU-Regressionen sequenziell: sieben native Suites, 58 Fälle;
-  98 Python-Tests, davon 96 bestanden und zwei optionale Exporttests ausgelassen.
-
-Die vollständigen lokalen Pakete und unveränderlichen Indexidentitäten stehen
-im versionierten Artefaktkatalog. Neue Messdaten bleiben außerhalb von Git;
-historische Messhashes, Datensätze und R2 wurden nicht verändert.
-
-### 7.14 R3-Abschluss: begrenzte Mobilitäts- und Pool-Speicherung
-
-Am 7. Oktober 2026 wurde die verbleibende R3-Abnahme als eine Unterphase im
-bestehenden nativen Conda-CPU-Environment abgeschlossen:
-
-- 15 vorab festgelegte Fälle: H = 0/1/8/64/1024, WALL/TIME/DISTANCE,
-  ns-3 Run 1, Seeds 42/43/44 und explizite Streams 0/1. Alle 300000
-  Bewegungsupdates stimmen exakt in Position, Geschwindigkeit, Kontrollzustand
-  und lokalem RNG mit einer historienlosen Referenz überein. 1200 Checkpoints
-  prüfen Slotidentitäten und Zähler; H = 1024 erreicht 49152 Byte und 1024
-  Paarallokationen, danach 18977 Wiederverwendungen. H = 0 bleibt leer.
-- 512 ungecachte native RPCs: eine Stagingallokation, 511 Poolhits,
-  336 Byte freie Kapazität innerhalb 1048576 Byte; CSI-Belegung bleibt null.
-  Wachstum, kleinere Grenzen, Übergrößen, deaktivierter Pool, fehlerhafte
-  Batchsuffixe und unabhängige Getterwerte bestehen ebenfalls.
-- 16-Epochen-Look-ahead liefert mit H = 0/1/1024 identische Antworten;
-  Fehler bei Platzierung/CFR stellen Knotenidentität, Historie und RNG wieder her.
-  Sechs zusätzliche echte LLVM-Traces (2x2, 256 Bins, 10000 Samples,
-  zwei Epochen bei Anfragezeiten 1/12 ms) stimmen rohbytegenau mit der
-  Vor-R3-Implementierung und einer Wiederholung überein.
-- beide nativen Benchmarks und Sionna-Tests gezielt neu gebaut; bestehender
-  Dependency-Lock und tatsächlicher LLVM-Backendcheck bestanden.
-- etablierte CPU-Regressionen sequenziell: sieben native Suites mit 60 Fällen;
-  122 Python-Tests, davon 120 bestanden und zwei optionale Exporttests ausgelassen.
-
-Neue Pläne, Rohantworten, CSVs, Logs und Eingangsbytes sind lokal im
-[R3-Artefaktkatalog](experiments/r3/catalog.json) mit externem Indexhash
-zugänglich. Das verschobene 39-Dateien-Paket verifiziert vollständig; ein neuer nativer
-CPU-Lauf reproduziert alle deterministischen Speicher-/Trajektorienfelder exakt. Historische
-Messhashes und R1/R2 bleiben unverändert. R3 besitzt keine Live-RT/PHY-Latenz-,
-physikalische Doppler-, CFR-/Protobuf-Allokator- oder RSS-Freigabe; R4 ist gemäß Abschnitt 7.15 abgeschlossen, R5 ist im festgelegten CPU-Umfang abgeschlossen; R6 bleibt offen.
-
-### 7.15 R4-Abschluss: Live-CPU-Server-/PHY-Skalierung
-
-Am 7. Oktober 2026 wurde R4 als eine vollständige Unterphase abgeschlossen.
-Die feste Abnahme verwendet AMD Ryzen 5 PRO 2500U, Conda/Python 3.12.12,
-Sionna/Sionna RT 2.0.1, LLVM und einen Dr.Jit-Thread. Es wurden 14 Einstellungen
-mit je drei frischen, sequenziellen Server-/ns-3-Prozesspaaren ausgeführt.
-
-- 42 Prozesspaare und alle 21 Cachepaarungen bestanden; 336 echte HE-SU-PPDUs
-  führten zu 912 erfolgreichen vollständigen PHY-Rezeptionen und null Fehlern.
-- Alle 1890 echten RPCs und 11556 gelieferten Link-/Zeitsnapshots wurden nach
-  Identität, Zeit, Shape, Antennen-/Frequenzgitter, Endlichkeit und Normierung
-  geprüft. Native SINR-/PER-/Rangwerte und initiale Rohkanäle der Cachepaare
-  erfüllen rtol 1e-4/atol 1e-7. Jedes Antwortartefakt bleibt rohbytegehasht.
-- Ungecachte CSI-Belegung, Nutzbytes und Kapazität waren in allen Beobachtungen
-  null; größter gecachter Nutzdatenbatch exakt 1671168 Byte. Der getrennte
-  strukturelle Stagingpool blieb unter 1 MiB; die Serverhistorien unter acht
-  Einträgen pro Knoten, ohne zurückbehaltene Vorhersagezustände.
-- Maximales Linux-VmHWM: Server 485756928 Byte (463,25 MiB), nativer Prozess
-  35504128 Byte (33,86 MiB). Das sind getrennte Prozessmaxima einschließlich
-  Initialisierung/JIT, keine gleichzeitige Summe oder harte Ressourcenfreigabe.
-- Alle sieben nativen Suites mit 60 Fällen und die vollständige sequenzielle
-  Python-Regression bestanden: 142 Tests, davon 140 bestanden und zwei optionale
-  ältere Exporttests ausgelassen. Alle 20 neuen R4-Tests, einschließlich der drei
-  Prüfungen des vollständigen Live-Exports, wurden ausgeführt. Die CPU-CI baut
-  den neuen nativen Zielnamen; hosted CI/CUDA wurden hier nicht ausgeführt.
-- Relative Ausgabe-/Binärpfade werden vor Prozessstart absolut aufgelöst.
-  Negative Optionen, fehlerhafte Antwortdaten und echte Prozessfehler testen
-  Ausgabeschutz, Fehlerprovenienz, erhaltene Logs und aufgeräumte Peerprozesse.
-  Der Regressionrunner setzt außerdem das ns-3-Arbeitsverzeichnis ausdrücklich,
-  damit relative Kalibrierfixtures bei Aufruf aus dem Modul gefunden werden.
-
-Die Tabelle aggregiert Folge-Compute-Timer nach Ausschluss der ersten Anfrage
-jedes Prozesses; n ist deren Gesamtzahl über drei Prozesse. Median/p95 betreffen
-produktive Serverberechnung einschließlich CFR-/Protobufaufbau. T_Run ist der
-Median der instrumentierten Simulatorlaufzeit von drei Prozessen. Die übrigen
-Stage-/Kalt-/RSS-/Rausch-/PHY-Daten bleiben in den Rohdateien erhalten.
-
-| R/A/MHz/D/Samples | Cache | RPCs gesamt | n Folge | Compute Median/p95 [ms] | T_Run [ms] |
-| --- | --- | --- | --- | --- | --- |
-| 1/1/20/1/10000 | aus | 96 | 93 | 76.30/86.22 | 2559.73 |
-| 1/1/20/1/10000 | an | 12 | 9 | 81.53/93.61 | 375.74 |
-| 4/1/20/1/10000 | aus | 384 | 381 | 91.28/104.68 | 12109.87 |
-| 4/1/20/1/10000 | an | 12 | 9 | 92.56/96.92 | 434.72 |
-| 1/2/40/1/10000 | aus | 96 | 93 | 142.35/149.69 | 4707.52 |
-| 1/2/40/1/10000 | an | 12 | 9 | 143.85/149.55 | 631.91 |
-| 4/2/40/1/10000 | aus | 384 | 381 | 207.23/229.97 | 27413.48 |
-| 4/2/40/1/10000 | an | 12 | 9 | 214.83/308.54 | 1018.10 |
-| 1/1/20/4/10000 | aus | 96 | 93 | 90.38/103.13 | 3075.73 |
-| 1/1/20/4/10000 | an | 3 | 0 | keine Folgerechnung | 131.37 |
-| 4/2/40/4/10000 | aus | 384 | 381 | 421.43/468.02 | 56127.03 |
-| 4/2/40/4/10000 | an | 3 | 0 | keine Folgerechnung | 539.58 |
-| 4/2/40/1/100000 | aus | 384 | 381 | 1056.19/1165.72 | 136742.54 |
-| 4/2/40/1/100000 | an | 12 | 9 | 1067.37/1156.90 | 4474.43 |
-
-Cache reduziert tatsächliche Requests je Prozess von 32 auf 4 beim Einempfänger-
-Tiefe-1-Fall und von 128 auf 4 beim Vierempfängerfall; Tiefe 4 reduziert sie
-jeweils auf 1. Aus den gemessenen Medianen folgt zum Beispiel 56,13 s gegenüber
-0,54 s für den Vierempfänger-/2x2-/40-MHz-/Tiefe-4-Fall. Das ist eine beobachtete
-Wirkung des bestehenden Caches auf diesem Host, kein universelles Latenzziel.
-100000 statt 10000 Samples erhöht die Folge-Compute-Mediane im
-Vierempfänger-/2x2-/40-MHz-/Tiefe-1-Fall von ungefähr 207 auf 1056 ms ungecacht.
-Dies ist ein Kostenvergleich und keine zusätzliche Samplekonvergenzfreigabe.
-
-Der [R4-Artefaktkatalog](experiments/r4/catalog.json) hält das vollständige
-lokale Bundle, dessen externen Indexhash, Plan, Rohdaten, Laufstatus,
-Nachprüfungen und die Auswertungs-/Regressionslogs fest. Das Bundle wurde nach
-Verschiebung mit seinem externen Hash geprüft; Messzeitpunkt-Quellidentitäten
-und die historischen R1/R2/R3-Artefakte wurden nicht ersetzt. Die vorherigen
-Pfad-/ACK-Diagnosen und der unvollständige 0-dBm-Lauf bleiben als lokale
-Fehler-/Kontrolldaten erhalten und werden nicht als bestandene Abnahme gezählt.
-
-R4 ist im festgelegten instrumentierten CPU-Messumfang abgeschlossen.
-Weitere Szenen, PHY-/MU-/MAC-Lasten, Pools, universelle RSS-/Leistungsgrenzen,
-R5 schließt die begrenzte physikalische CPU-Alterung ab; GPU-Abnahme bleibt R6.
-
-### 7.16 R5-Abschluss: physikalische CSI-Alterung
-
-Am 8. Oktober 2026 wurde R5 als **eine vollständige Unterphase** im vorab
-festgelegten CPU-Umfang abgeschlossen. Der [R5-Vertrag](doc/r5-physical-aging.md)
-definiert den begrenzten Umfang; `tools/benchmark_physical_aging.py` führt ihn
-mit dem bestehenden nativen Beispiel `ns3_wifi_sumimo_benchmark.cc` aus.
-
-**Bewegungs-/Dopplervertrag.** `simple_room`, 5180 MHz, 20 MHz mit 256 FFT-Bins,
-2x2-Arrays mit 0,5 Lambda, TX/RX bei (3,2,2)/(4,3,1) m und Azimute 90/90 oder
-90/0 Grad bleiben fest. RX bewegt sich mit v=(1,0,0) m/s beziehungsweise
-v=0 als Kontrolle; TX und Szeneobjekte sind stationär. Run 1/Streams 0–1,
-Seeds 42/43/44, 100000 Samples, Tiefe 3 und ein LLVM-Thread bilden die feste
-Abnahme. Zwei frische Wiederholungen je Einstellung prüfen Determinismus.
-Senden erfolgt bei 50 ms; Sounding liegt 0/1/5/20/50 ms davor.
-
-`position` verwendet die produktive `SionnaEnv.compute_cfr`-Berechnung mit
-konstanter Geschwindigkeit/Richtung und tatsächlicher Position
-\(p_{rx}(t)=p_{rx}(0)+vt\) an jedem Anfragezeitpunkt, ohne Wandkontakt.
-`doppler` berechnet echte Sionna-RT-Pfade an der Ausgangsgeometrie und ruft
-`Paths.cfr` mit RX-Geschwindigkeit, 1 kHz und 51 Zeitpunkten auf. Für jeden
-Antennenpfad gilt lokal
-
-\[
- \widetilde H[k,t]=\sum_p a_p(0)
-   e^{j2\pi\nu_p t}e^{-j2\pi f_k\tau'_p}.
-\]
-
-\(\nu_p\) stammt aus der physikalischen Geschwindigkeitsprojektion der
-Sionna-Pfade; \(\tau'_p\) verwendet dieselbe Delay-Normierung wie der Server.
-Bei stationären Streuern/TX gilt \(|\nu_p|\leq |v|f_c/c\), hier etwa 17,28 Hz.
-Doppler hält Pfadtopologie, Amplituden, Richtungen und Delays an der
-Ausgangsgeometrie fest. Seine exportierten Positionen beschreiben die
-korrespondierende lineare Trajektorie; `configuration.pb` und `paths.npz`
-halten den tatsächlichen Zeit-null-Anker. Das ist eine lokale physikalische
-Näherung und wird getrennt von der geometrisch nachgeführten Berechnung
-berichtet. Beide Modelle werden nur am Zeit-null-Anker auf Gleichheit geprüft.
-
-Jeder Zeit-Snapshot erhält seine eigene Leistungsnormierung und seinen
-Wideband-Verlust, ohne künstliche Energie-/Singularwertinvarianz:
-
-\[
- q(t)=\frac{1}{4N_{sc}}\sum_{k,r,x}|\widetilde H_{rx}[k,t]|^2,\qquad
- H[k,t]=\widetilde H[k,t]/\sqrt{q(t)},\quad L_{wb}(t)=-10\log_{10}q(t).
-\]
-
-**Getrennte CSI und native Abstraktion.** Die neue native Aktion
-`physical-aging --input=<Sendesnapshot> --csiInput=<Soundingsnapshot>` prüft
-gerichtete IDs 0->1, explizite 2x2-Dimensionen, passende streng aufsteigende
-256-Ton-Gitter, endliche Positionen/Koeffizienten/Verluste, Normierung und
-Nanosekundenintervalle, bevor sie eine Ausgabe anlegt. Der Runner prüft
-zusätzlich das feste Gitter (-128..127)*78125 Hz und tatsächliche Geometrie.
-Aus \(\hat H[k,t_{csi}]\) erzeugt `MimoCsiAgingModel::Select` gleichleistungs-
-SVD \(W[k]=V_{csi}[k]\), \(\|W[k]\|_F^2=2\). MMSE verwendet ausschließlich
-\(H[k,t_{tx}]W[k]\) und den Sendekanalverlust \(L_{wb}(t_{tx})\):
-
-\[
- E[k]=\left(I+\frac{\rho(t_{tx})}{2}
- W^H[k]H^H[k,t_{tx}]H[k,t_{tx}]W[k]\right)^{-1},\qquad
- \gamma_s[k]=1/E_{ss}[k]-1.
-\]
-
-Gesamtleistung 20 dBm, 290 K und 7 dB Rauschzahl bleiben unverändert.
-Alle Alter verwenden denselben unveränderten Sendesnapshot. Perfekte RX-CSI
-bleibt erhalten. `csi_time_ns`, `transmission_time_ns` und `csi_age_ns` stammen
-aus den zwei Rohantworten; `initial_time_ns` bezeichnet in dieser Aktion den
-Soundingsnapshot, nicht den Doppleranker. Updateintervall ist explizit null,
-Feedbackdauer entspricht dem Alter. Die 5-ms-Cachegültigkeit ist weder
-CSI-Alter noch Feedbackdauer und wird hier nicht als Precoder-Ablauf benutzt.
-Die bestehende analytische Rotation bleibt als separate Numerikkontrolle erhalten.
-
-Die phaseninvariante Tonkorrelation lautet
-\(C_k=|\langle\hat H_k,H_k\rangle|/(\|\hat H_k\|_F\|H_k\|_F)\).
-Der relative Koeffizientenunterschied verwendet \(\|H_k-\hat H_k\|_F/\|H_k\|_F\).
-Exportiert werden beide Verluste, Delays, Zeitstempel, Ton-SINRs, Rang,
-Singularwerte, MI-SINRs, MI-Effizienz und deskriptive Laufzeiten.
-
-**Abnahme.** 48 frische Trajektorien ergeben 240 gespeicherte Zeit-Snapshots,
-24 vollständige Doppler-Pfadsätze und 240 native Sounding-/Sendeauswertungen.
-Alle bestehen: unabhängige NumPy-SVD/MMSE/MI und Sendebudget mit rtol/atol
-1e-8, Singularwerte 1e-10; unabhängige Doppler-Pfadsumme mit rtol 2e-4/atol
-2e-9; stationäre/Nullalter-Kontrollen, physikalische Geschwindigkeitsgrenze,
-Delay-/Geometrie-/Gitterprüfungen, identische rohe Wiederholungskanäle und
-deterministische native Metriken. Frische Vollstream-SVD erreicht den separat
-geprüften gleichen-Leistungs-Logdetwert; verzögerte MMSE-MI überschreitet ihn
-nicht. Positive Bewegungsalter verändern den Kanal nachweislich. Eine monotone
-Per-Stream-SINR- oder MI-Abnahme wird weder vorausgesetzt noch behauptet.
-
-Bei 1 m/s und 50 ms Alter ergeben sich folgende Werte. Die Korrelation ist der
-Median über 256 Töne. Bereiche betreffen genau drei numerisch gepaarte Seeds,
-nur Wiederholung 0; Wiederholung 1 liefert dieselben Werte.
-
-| TX/RX-Azimut | Modell | Tonkorrelation Median [Seedbereich] | MI-Verlust Median [Seedbereich], bit/s/Hz |
-| --- | --- | --- | --- |
-| 90/90 Grad | position | 0.966705 [0.966705, 0.966744] | 1.551614 [1.551614, 1.553167] |
-| 90/90 Grad | doppler | 0.968684 [0.968684, 0.968718] | 1.556055 [1.556051, 1.557541] |
-| 90/0 Grad | position | 0.744658 [0.744544, 0.744658] | 0.795591 [0.795219, 0.795592] |
-| 90/0 Grad | doppler | 0.752550 [0.752435, 0.752550] | 0.733664 [0.733184, 0.733665] |
-
-Die engen Seedbereiche sind Sample-/Solver-Sensitivität bei derselben Geometrie,
-keine unabhängigen Szenenrealisationen oder statistischen Konfidenzintervalle.
-Der Verlust kann mit dem Alter nichtmonoton verlaufen; die Rohreihen bei
-0/1/5/20/50 ms und der Plot erhalten diese Information. 100000 Samples sind
-hier ein festes Budget und kein neuer Konvergenznachweis.
-
-Sequenzielle CPU-Regressionen: sieben native Suites mit 60 Fällen sowie
-153 Python-Tests, davon 148 bestanden und fünf optionale ältere Exportprüfungen
-übersprungen. Alle elf R5-Tests wurden ausgeführt, einschließlich kompletter
-Exportabnahme und absichtlich fehlender Pfade, geänderter Konfiguration/Policy
-und veränderter/regehashter nativer SINR-Daten. Alte SU-/analytische Alterungs-
-und MU-Verträge bleiben durch ihre bestehenden Tests abgedeckt.
-
-Der [R5-Artefaktkatalog](experiments/r5/catalog.json) enthält das lokale
-vollständige 574-Dateien-Bundle, seinen externen Indexhash, Rohdaten, Plan,
-Quell-/Laufidentitäten und Prüfprotokolle. Die verschobene Kopie verifiziert
-vollständig. Das ist Integritätsprüfung, kein neuer portabler Live-RT-Replay.
-Der frühe 10000-Sample-Smoke und der wegen ungenauer geerbter Seed-/Zeit-
-Metadaten gestoppte erste 100000-Sample-Lauf bleiben separate Kontrolldaten.
-Nur `acceptance-final` zählt zur Abnahme; historische R1–R4-Messhashes bleiben
-unverändert. Die PDF wird nach der finalen Dokumentationsänderung genau einmal
-im vorhandenen CPU-Environment erzeugt und separat validiert.
-
-R5 ist damit im festgelegten physikalischen CPU-Alterungsumfang abgeschlossen.
-Automatisches Sounding, MAC-Feedback, produktiver Server-Dopplerdispatch,
-bewegte Streuer, neue Abstand-/Elevations-/Roll-/NLOS-Szenen, größere statistische
-Studien, PER-/Goodput-Kalibrierung und GPU-Nachweise bleiben spätere Arbeit.
-Phase 5 insgesamt bleibt wegen R6 und der dokumentierten Profil-/Szenengrenzen offen.
-
-### 7.17 R6: Backendvergleich und vollständiges Reproduktionspaket
-
-R6 ist seit dem 20. Oktober 2026 auf Anwenderentscheid **abgeschlossen**.
-Die CPU-Regressionen und alle zwölf CPU-/CUDA-Vergleiche auf der RTX 3060
-bestanden. Der verbleibende JSON-Parser-Test wird auf Anwenderwunsch erlassen.
-Damit sind Phase 5 und die ns3sionna-MU-MIMO-Implementierung im vereinbarten
-Umfang abgeschlossen. Eine separate CUDA-CI-Ausführung und abschließende
-Bundleprüfung werden nicht als durchgeführt ausgewiesen.
-Die folgenden Prüfberichte beschreiben frühere Zwischenstände.
-
-`benchmark_backends.py` startet getrennte frische CPU-/CUDA-Prozesse und setzt
-vor dem Import der variantenspezifischen Sionna-Klassen exakt
-`llvm_ad_mono_polarized` beziehungsweise `cuda_ad_mono_polarized`.
-Eine tatsächliche Dr.Jit-Auswertung muss [2,3] ergeben; ein LLVM-Fallback
-erfüllt die CUDA-Abnahme nicht. Beide Seiten verwenden denselben vollständigen
-Python-Lock einschließlich CPU-PyTorch: Der CUDA-Raytracer wird durch
-Mitsuba/Dr.Jit ausgeführt, die MIMO-Abstraktion weiterhin ausschließlich durch
-den nativen ns-3-Kern. Variant, Paketversionen, Lockhash, Treiber-/GPU-Ausgabe,
-Konfiguration, Roh-CFR, native Kommandos, Messzeiten und Dateihashes werden
-gespeichert. Fehler und Zeitüberschreitungen behalten Logs und einen getrennten
-fehlgeschlagenen beziehungsweise unvollständigen Ausführungsstatus.
-
-Die feste Matrix verwendet `simple_room`, 5180 MHz, 20 MHz/256 FFT-Bins,
-explizite 2x2-Arrays mit Abstand 0,5 lambda, Positionen (3,2,2)/(4,3,1) m,
-TX-/RX-Azimute 90/90 und 90/0 Grad, Seeds 42/43/44, Run 1, Streams 0/1,
-100000 Samples, Tiefe 3, einen LLVM-Thread und zwei frische Wiederholungen.
-Das sind zwölf Traces pro Backend; andere Budgets bleiben Diagnostik.
-Die produktive CFR-Normalisierung erfüllt
-
-\[
-  \frac{1}{N_\mathrm{sc}N_\mathrm{rx}N_\mathrm{tx}}
-  \sum_k\Vert H_b[k]\Vert_F^2=1,
-  \qquad b\in\{\mathrm{CPU},\mathrm{CUDA}\}.
-\]
-
-Der gleiche native Open-Loop-Kern berechnet pro Backend bei gleicher
-Gesamtsendeleistung und perfekter RX-CSI
-
-\[
- E_b[k]=\left(I+\frac{\rho_b}{2}H_b^H[k]H_b[k]\right)^{-1},
- \quad\gamma_{b,s}[k]=\frac{1}{[E_b[k]]_{ss}}-1,
- \quad\rho_b=\frac{P_\mathrm{tx}10^{-L_b/10}}
- {k_\mathrm{B}TB10^{F/10}}.
-\]
-
-\[
- \gamma_{b,s}^{\mathrm{eff}}
- =\exp\!\left(\frac{1}{N_\mathrm{sc}}
-   \sum_k\ln(1+\gamma_{b,s}[k])\right)-1,
- \qquad
- \eta_b=\frac{1}{N_\mathrm{sc}}
-   \sum_{k,s}\log_2(1+\gamma_{b,s}[k]).
-\]
-
-Alle gespeicherten Ergebnisse werden gegen unabhängige NumPy-SVD-/MMSE-/MI-
-Referenzen und optional durch erneutes natives Replay geprüft. Gepaarte
-CPU-/CUDA-Vergleiche und backendinterne Wiederholungen übernehmen die bestehende
-Konvergenzpolicy: Pfadverlustabweichung höchstens 0,5 dB, kein geänderter
-Tonrang, Singularwerte mit rtol 0,05/atol 1e-7, Ton-SINR höchstens 1 dB,
-effektive SINR höchstens 0,5 dB und MI höchstens 0,2 bit/s/Hz. Vor dem
-Logarithmus gilt die SINR-Untergrenze 1e-12. Jeder Ton, Seed und jede
-Wiederholung muss bestehen; die Toleranzen werden nach GPU-Messungen nicht
-nachträglich verändert. Komplexe CFR-Abweichungen
-
-\[
- \epsilon_H=\frac{\Vert H_\mathrm{CUDA}-H_\mathrm{CPU}\Vert_F}
-                   {\Vert H_\mathrm{CPU}\Vert_F}
-\]
-
-und Bytegleichheit bleiben separate Diagnostik, weil backendabhängige
-Pfadentdeckung und Reihenfolge verschieden sein können. Es wird weder eine
-allgemeine Samplekonvergenz noch ein Geschwindigkeitsgewinn oder ein neues
-PER-/Durchsatzprofil behauptet.
-
-`run_r6_gpu.sh` führt den gesamten Ablauf auf einem Linux-Rechner mit RTX 3060
-aus: externe Bundlehashprüfung, sichere Quellenextraktion, isolierte Python-
-Umgebung, frische Protobuf-Bindings, nativer Build, sequenzielle CPU-Regression,
-echter CUDA-Probe, beide Messungen, unabhängiges und natives Audit, R6-Tests,
-Bundleexport, Verschieben und erneutes Replay. Die notwendige einmalige
-Installation nativer Systembibliotheken und die konkreten Transferbefehle
-stehen im Backendvertrag. Automatische Systemänderungen erfolgen nicht.
-Die neue `.github/workflows/cuda.yml` nutzt denselben Ablauf auf einem
-Self-Hosted-Runner mit Labels `self-hosted,linux,x64,gpu`. Sie ist ausschließlich
-manuell auslösbar; CUDA-Ausfälle werden nicht als erfolgreiche Skips behandelt.
-Die vorhandene CPU-CI bleibt bestehen und übernimmt die neuen R6-Tests.
-
-Das vollständige lokale Reproduktionspaket enthält rohe Backendstudien,
-Konfigurationen, Szene, Ergebnisse, den vollständigen relevanten lokalen
-ns-3-Quellbaum einschließlich PHY-Anpassungen und Modul, Lock, Tests,
-Quellinventar/-hashes und Wiederaufbaubefehle. Buildausgaben, Git-Metadaten,
-Caches, Plots, PDFs und lokale Experimentverzeichnisse werden ausgeschlossen.
-Die Quellen sind ein identifizierter Working-Tree-Snapshot, kein vorgetäuschter
-sauberer Upstream-Checkout. Historische Studien können zusätzlich unverändert
-exportiert werden. Bibliotheken und Python-Wheels bleiben externe
-Installationsvoraussetzungen. Ein außerhalb des Bundles aufbewahrter Indexhash
-authentifiziert die vollständigen Payloads; `gpu_pending` wird beim Verpacken
-nicht in eine GPU-Abnahme umgedeutet.
-
-Lokal liefen zwölf echte CPU-Traces mit 3072 Tonauswertungen erfolgreich.
-Der strikte CPU-Lock-/Systemcheck und sieben native Testsuiten bestanden.
-Die sequenzielle Python-Regression führte 165 Tests aus: 160 bestanden,
-fünf optionale ältere Exporte waren nicht ausgewählt. Die abschließende
-R6-Suite bestand separat alle 13 Tests, einschließlich aller zwölf nativen
-CPU-Replays, wissenschaftlicher Negativfälle, manipulierten Exporte,
-Timeout-/Fehlerartefakte und sicherer Remote-Bundleextraktion. Gemessene
-Initialisierung 2,43–7,51 ms, CFR 658,62–767,89 ms und nativer Subprozess
-31,25–36,55 ms sind rein deskriptiv. Die lokale CUDA-Probe schlug auf dem
-CPU-Rechner explizit fehl. Der [R6-Katalog](experiments/r6/catalog.json)
-identifiziert Messungen, verschobenes Bundle, Transferarchiv, Audits und die
-genau einmal nach dieser finalen Dokumentationsänderung erzeugte PDF.
-
-Der Anwender führt das Transferpaket auf der RTX 3060 aus und liefert
-`r6-results.tar.gz` zurück. Erst nach unabhängiger Prüfung dieser tatsächlichen
-GPU-Ergebnisse und gesondertem CI-Nachweis kann R6 als hardwarevalidiert
-abgeschlossen werden. Bis dahin bleibt Phase 5 in diesem Punkt offen.
-
-
-Die Korrektur vom 12. Oktober 2026 unterstützt nun ausdrücklich bereits
-installierte Conda-Umgebungen durch `--use-existing-environment`. Dieser Modus
-verwendet den aktiven Interpreter mit Python >=3.11, erzeugt keine neue venv
-und installiert keine Pakete. Das ursprüngliche pauschale Python-3.12-Gate und
-der NumPy-2.5.2-Lock passten nicht zur vorhandenen Python-3.11-/NumPy-2.4.4-
-Umgebung. Die Korrektur bewahrt die wissenschaftlichen Mess- und Backendkriterien:
-Sionna/Sionna RT 2.0.1, Mitsuba 3.8.0 und Dr.Jit 1.3.1 bleiben erforderlich;
-alle aufgelösten Paketversionen, die tatsächliche Python-Version sowie
-Abweichungen vom ursprünglichen Lock werden dokumentiert. CPU und CUDA müssen
-dieselben aufgezeichneten Python-/Paketversionen verwenden. CUDA-PyTorch
-2.9.1+cu128 ist dadurch zulässig; die Link-Abstraktion bleibt in ns-3.
-Vendored Distribution-Metadaten werden über dieselbe Versionsauflösung wie
-beim bisherigen Lockcheck behandelt. Ein bestehendes Environment wird nicht
-nachträglich als exakte Reproduktion des CPU-Locks bezeichnet.
-
-Das kleine lokale Updatearchiv
-`experiments/r6/r6-existing-environment-update.tar.gz` enthält drei zusammen
-zu übertragende Dateien. Nach Prüfung des unveränderten ursprünglichen Bundles
-kopiert der aktualisierte Launcher Runner und Tests in den extrahierten
-Quellbaum. `logs/runner-overlay.json` hält Original-/Updatehashes und den
-verwendeten Interpreter fest. Der Anwender aktiviert auf `hpc3` seine bestehende
-`sionna2`-Umgebung, entpackt das Update neben `bundle/` und startet
-`r6-env-update/run_r6_gpu.sh --use-existing-environment` mit einem neuen
-Ausgabeverzeichnis. Das Originalbundle und dessen externer Indexhash bleiben
-unverändert. Die Remote-Ausführung übernimmt der Anwender.
-
-Lokal bestanden alle 18 R6-Tests, einschließlich des tatsächlich ausgeführten
-Shellpfads ohne venv-/Paketinstallation, Python-3.11-/CUDA-PyTorch-Provenienz,
-Ablehnung verschiedener CPU-/CUDA-Umgebungen, unabhängiger Auswertung vorhandener
-Exporte und sicherer Bundleextraktion. Zwölf frische CPU-Traces unter dem neuen
-Modus bestanden erneut native MMSE-/MI- und NumPy-Prüfungen. Der aufgezeichnete
-Environmentmodus und die Abweichungen bleiben auch beim verlagerten Audit
-sichtbar. Die vollständigen CPU-Regressionen, das lokale Updatearchiv und die
-nach dieser abschließenden Dokumentationsänderung einmal erzeugte PDF werden
-im R6-Katalog mit getrennten Prüfnachweisen festgehalten. Die eigentliche
-RTX-3060-Messung und CUDA-CI-Abnahme bleiben ausstehend.
-
-Der erste Remote-Regressionslauf im bestehenden Environment zeigte einen
-unvollständigen Overlay: Die Python-Dateien waren aktualisiert, der im Bundle
-enthaltene Shell-Launcher jedoch noch unverändert. Dessen erneuter Aufruf im
-Shellpfad-Test wies `--use-existing-environment` zurück, bevor eine frische
-CPU-/CUDA-Messung begann. Die Korrektur kopiert alle drei Begleitdateien,
-einschließlich `run_r6_gpu.sh`, und protokolliert ihre Original-/Updatehashes.
-Der Regressionstest beginnt mit drei veralteten Dateien und prüft deren
-vollständige Ersetzung sowie die Hashnachweise. Das lokale Folgearchiv heißt
-`experiments/r6/r6-runner-overlay-update.tar.gz`. Mit `--source` kann der Anwender
-den bereits kompilierten, zuvor bundleverifizierten Quellbaum wiederverwenden;
-ein neues Ausgabeverzeichnis bewahrt die ursprünglichen Fehlerlogs. Die
-wissenschaftlichen Kriterien und der ursprüngliche Bundleindex bleiben gleich.
-
-Auf Wunsch des Anwenders verwendet `--use-existing-build --source=<ns3-Pfad>`
-den ursprünglichen vorhandenen ns-3-Quellbaum und dessen kompilierte Programme
-sowie das aktive Conda-Environment. Dieser Modus extrahiert keine neue Kopie,
-konfiguriert und kompiliert nicht, regeneriert keine Bindings und installiert
-keine Pakete. Lediglich die drei Begleitdateien des R6-Launchers werden im
-gewählten Quellbaum aktualisiert. `logs/build-reuse.json` dokumentiert Pfade
-und Hashes des vorhandenen Testrunners, der Sionna-Testbibliothek, der drei
-Benchmarkprogramme und der drei Bindings. Fehlende oder mehrdeutige Artefakte
-werden ohne automatischen Build abgewiesen. Regressionen, CUDA-Probe,
-gepaarte Messungen, unabhängige und native Prüfung sowie Paketierung bleiben
-erforderlich. Die Tests prüfen vorhandene und fehlende Buildartefakte,
-unveränderte Bindings und das Ausbleiben jeglichen ns-3-Aufrufs. Quell- und
-Binäridentitäten werden getrennt aufgezeichnet; ein frischer Buildnachweis wird
-bei Wiederverwendung nicht behauptet. Das lokale Übertragungsarchiv heißt
-`experiments/r6/r6-existing-ns3-update.tar.gz`.
-
-### 7.18 Validierung des reziproken HE-Rückkanals
-
-Auf ai1 im vorhandenen `sionna-venv` wurden Modell, Tests und MU-Beispiele neu
-gebaut. Alle sieben Suiten `sionna`, `dl-mu-mimo-runtime`,
-`he-effective-sinr-mapping`, `he-dl-mu-spectrum-ru`, `wifi-block-ack`,
-`wifi-mac-ofdma` und `wifi-txop` bestanden. Neue Tests prüfen komplexe
-Transposition ohne Konjugation, die erste Uplinkanfrage, umgekehrte P2MP-
-Nebeneinträge, Ablauf und deaktiviertes Caching sowie analytischen 1×8-
-Kombinationsgewinn ohne doppelten AWGN-Gewinn und unverändertes Downlink-W.
-Das native MU-Referenzbeispiel bestand zusätzlich vier DL-Verfahren, zwei
-Kanäle, zwei CSI-Zeitfälle und drei UL-Verfahren. Seine expliziten EESM-/RZF-
-Referenzparameter wurden nicht für die TCP-Experimente verwendet.
-
-Vier serielle TCP-Läufe verwendeten identische aktuelle Quellen, Seed/Run 1,
-statische Apartmentpositionen, 2×4 AP-Ports, eine Antenne/NSS je STA, 20 MHz,
-20 dBm Gesamtleistung, NF 7 dB, ZF/adaptive/ideal-CSI im Downlink und jeweils
-einen frischen eigenen Server mit `RT_FAST=false`. Das Messfenster war 1–10 s.
-Innerhalb jedes Paares unterscheiden sich nur der Rückkanalmodus und dessen
-zwei beschreibende Konfigurationsfelder.
-
-| STAs | legacy24 Mbit/s | reciprocal-he Mbit/s | Änderung |
-|---|---:|---:|---:|
-| 1 | 41,0381 | 82,3221 | +100,60 Prozent |
-| 8 | 72,3962 | 202,7500 | +180,06 Prozent |
-
-Der Acht-STA-Legacylauf reproduziert Durchsatzintervalle, STA-Summary,
-MU-Summary und Gruppengrößen der verbesserten November-8-Referenz bytegenau.
-Im HE-Modus sinken die Acht-STA-Uplink-Daten-PPDUs von 39.191 auf 4.100;
-4.050 sind aggregiert, maximal 45 MPDUs je PPDU. Alle TCP-Uplinks verwenden
-HE, NSS 1 und MCS 0–9. Rückkanal-Sendezeit je zugestelltem TCP-Gbit sinkt um
-52,81 Prozent, bei einem STA um 76,94 Prozent. Alle STAs erhalten mehr Daten;
-die neuen Acht-STA-Einzelraten liegen zwischen 16,81 und 31,58 Mbit/s.
-Die Offlineprüfung bestätigt PHY-Dauer und Gesamtleistung für 174.385
-PPDUs im Messfenster. Tatsächliche MU-Gruppengrößen werden weiter ausgewiesen.
-
-Dies sind gezielte Einzel-Seed-Integrationsmessungen. Reziprozität, HE-Raten,
-Aggregation und RX-Kombination werden gemeinsam verglichen, nicht einzeln
-abgetragen. Absolute Acht-STA-Rückkanal-Sendezeit und Retry-Markierungsanteil
-steigen mit dem höheren Verkehr; der belegte Effizienzgewinn betrifft Zeit
-je zugestelltem Bit und weniger konkurrierende PPDUs. Weitere MAC-/TCP-
-Optimierung und das getrennte BAR-Zeitbudgetproblem bleiben offen.
-
-Rohdaten, Build-/Testlogs, Kommandoablauf und reproduzierbare Offlineprüfung
-liegen unter `analysis/reverse-path-20261109` im Workspace. Die Modell-PDF
-wird nach dieser abschließenden Dokumentationsänderung genau einmal erzeugt.
-
-### 7.19 Gesättigte UDP-Kontrollen und SU-Antennenskalierung
-
-Beide Performance-Monolithen unterstützen nun `--transport=tcp|udp`, ihre
-Shellrunner und beide Sweeps `TRANSPORT=tcp|udp`. TCP/Cubic bleibt Default.
-UDP verwendet dieselben kontinuierlichen OnOff-Quellen, PacketSinks,
-1472 Anwendungsbytes, angebotene Rate je STA und Messfenster. Nur im TCP-Modus
-werden TCP-Sockettyp und Segmentgröße angewandt; UDP ignoriert `tcpVariant`.
-`config.txt` dokumentiert Transport und Anwendungspaketgröße. Die native
-Wi-Fi-ACK-/BlockAck-/BAR-Behandlung, EDCA, Aggregationsgrenzen, MIMO- und
-Fehlermodelle werden nicht verändert.
-
-Der SU-Monolith ergänzt bei `mimoTrace=true` die vorhandenen passiven PPDU-,
-PHY-, MAC- und Queuetraces. Bei SVD speichert `channel_snapshot.csv` die erste
-adressierte normierte CFR je Sender/Kanalbreite auf HE-Datentönen und die
-physikalische skalare Empfangsleistung. Dies ist kein Kanalverlauf bei
-Bewegung. Die unabhängige NumPy-SVD und BER-Abbildung reproduzieren die
-nativen effektiven SINRs; dieselben gerichteten Matrizen werden nicht als
-bitgleich zwischen GPU-Prozessen vorausgesetzt.
-
-Serielle ai1-Läufe im vorhandenen `sionna-venv` verwenden frische eigene Server
-mit `RT_FAST=false`, Seed/Run 1, 20 MHz, 20 dBm Gesamtleistung, NF 7 dB und
-unveränderte statische Apartmentpositionen. Das Messfenster ist 1–10 s. Die
-SU-Konfiguration bleibt SVD/LDPC mit einer Arrayzeile und 10000 Mbit/s Last.
-Die TCP-Referenzen reproduzieren die gespeicherten SU-Antennenergebnisse.
-
-| SU-Fall | TCP Mbit/s | UDP Mbit/s | TCP / UDP in 8–10 s |
-|---|---:|---:|---:|
-| 4×4 | 140,220757 | 165,789070 | 229,107968 / 273,544704 |
-| 8×8 | 143,448690 | 166,663111 | 151,810304 / 175,703808 |
-
-Im MU-Paar bleiben 2×4 AP-Ports, eine Antenne/NSS je STA, 600 Mbit/s je STA,
-reziproker HE-Uplink sowie adaptive Gruppen und ideale MU-Raten unverändert.
-Bei einem STA steigen TCP/UDP von 82,322091 auf 94,597916 Mbit/s; bei
-acht STAs von 202,750009 auf 405,179449 Mbit/s. Im Acht-STA-Paar steigen
-Entscheidungen mit acht bereiten Nutzern von 132 auf 1495, tatsächliche
-Acht-Nutzer-PPDUs von 14 auf 538. Die UDP-Schedulerbeobachtungen enthalten
-keine leeren Nutzerqueues, gegenüber 2912 unter TCP. Diese Beobachtungen sind
-Abtastungen an Entscheidungen, keine Zeitanteile. Wi-Fi-ACKs, BlockAcks und
-BAR-Polls bleiben aktiv; das separate BAR-Zeitbudgetproblem ist unverändert.
-
-Die exakten CSV-Werte und die gerundete Tabelle werden im Arbeitsbereich
-`analysis/udp-throughput-20261110` geprüft. UDP allein beseitigt das
-Antennenplateau nicht. Im kurzen 8×8-TCP- und UDP-Lauf sendet der AP nur MCS 0
-und 3; MCS 7 wird nicht erprobt. Die 4×4-TCP-Verbindung erreicht MCS 7 erstmals
-bei Anwendungsdaten um 6,476 s. Mit sechs SVD-Streams besitzt der 8×8-Kanal
-für MCS 7 etwa 37,35 dB effektive SINR, gegenüber 29,21 dB bei 4×4/NSS 4.
-Seine numerisch acht Moden sind unterschiedlich stark; der schwache achte
-Modus erklärt jedoch nicht die fehlenden MCS-7-Proben bei sechs Streams.
-
-Native Minstrel-Proben warten `16 + 2 * averageAmpduLength`; bei rund
-41–42 MPDUs sind das etwa 98–100 Auswahlgelegenheiten. Die Zahl unterstützter
-20-MHz-NSS/GI-Gruppen verdoppelt sich von zwölf auf 24. Zusätzlich benutzt die
-Durchsatzrangfolge die 1200-Byte-First-MPDU-Zeit statt einer beobachteten
-A-MPDU-/Austauschzeit. Ein separater nativer Dauercrosscheck zeigt bei MCS 3
-130,602 µs für NSS 6 und 134,951 µs für NSS 8 in diesem Score; eine
-64286-Byte-HE-PPDU benötigt dagegen 2586,4 beziehungsweise 1976,8 µs.
-Auch bei MCS 7 bevorzugt der Score NSS 4 gegenüber NSS 6, während die große
-Aggregation NSS 6 begünstigt. Diese Studie verändert den Controller nicht.
-Die vorliegende neunsekündige Antennenkurve ist deshalb keine reine
-räumliche Kapazitätskurve. Eine längere Trainingsphase und eine gemeinsame
-aggregationsbewusste NSS-/MCS-Auswahl bleiben getrennte Folgeschritte.
-Für Training müssen Nutzdaten früh beginnen und spätere CSV-Intervalle
-bewertet werden; ein späterer `trafficStartSeconds` verschiebt Verkehr und
-Messbeginn gemeinsam und trainiert Minstrel nicht mit Nutzdaten.
-
-Auf derselben 8×8-Geometrie liefern feste UDP-Kontrollen mit NSS 4/MCS 7
-283,702158 Mbit/s, mit NSS 6/MCS 7 394,489458 Mbit/s und mit NSS 8/MCS 3
-229,184512 Mbit/s. Die sechs Streams bei MCS 7 übertreffen den adaptiven
-8×8-UDP-Lauf damit um 136,70 Prozent. Diese Kontrollen umgehen Exploration
-und den First-MPDU-Score; sie suchen nicht das globale Optimum. Die drei
-serverfreien Transportregressionen und alle elf akzeptierten Live-Läufe
-bestehen. SU-Durchsatz- und Summary-CSVs stimmen bytegenau mit den gespeicherten
-Antennenreferenzen überein; bei acht MU-STAs zusätzlich auch MU-Summary und
-Gruppengrößen mit der reziproken HE-Referenz. Nach Abschluss wurden keine
-Sionna-Serverprozesse mehr gefunden; der GPU-Verbrauch auf ai1 fällt auf den
-ursprünglichen Wert von 5869 MiB zurück.
-
-Die Arbeitsbereichsstudie enthält Transportpaare, feste NSS-/MCS-Kontrollen,
-tatsächliche MU-Gruppen, Rohdaten, Quell-/Binärhashes, Offlineprüfung und
-reproduzierbare Plots. Eigene Server werden nach jedem Lauf und bei Fehlern
-beendet. Ausführbare Befehle und Diagnosegrenzen stehen unter
-`examples/performance-sionna-transport-comparison.md`.
-
-## 8. Bekannte Grenzen und nächste Entscheidungspunkte
-
-- SionnaMimoHelper überträgt eine gemeinsame TX- und RX-Geometrie für die
-  jeweilige integrierte Verbindung. Knoten können unterschiedliche
-  Orientierungen besitzen. Der Snapshotvertrag aus Unterphase 4.1
-  repräsentiert heterogene RX-Geometrien pro Nutzer; die aktuelle
-  Sionna-Raytracing-Konfiguration verwendet weiterhin ein gemeinsames RX-Array.
-- Nicht explizit orientierte Knoten behalten die alte Serverorientierung
-  [0, -180, 0]. Explizite Winkel werden in beiden Servermodi an Sionna
-  übertragen.
-- Der integrierte MIMO-Pfad unterstützt HE SU ohne Precoding, festes
-  benutzergegebenes \(W[k]\) und die explizite Helperwahl von MRT oder SVD.
-  Nicht-HE-Kontrollrahmen verwenden weiterhin das erste Antennenpaar.
-  SelectPrecoding benötigt eine bereits vorliegende CSI-Matrix und Zeitstempel;
-  automatische Kanalschätzung, Sounding, periodische Simulatorereignisse,
-  MAC-Feedbackframes und per-Paket-Aktualisierung sind nicht implementiert.
-  Unterphase 4.2 stellt den festen gemeinsamen MU-Precoder und die
-  Inter-User-Interferenz als direkte native API bereit. Unterphase 4.3 ergänzt
-  daran die explizit aufgerufenen ZF-/RZF-Fabriken für vollrangige Gruppen mit
-  einer Empfangsantenne und einem Stream je Nutzer. Unterphase 4.4 integriert
-  einen explizit installierten gemeinsamen Zustand für HE-DL-MU direkt in den
-  Spectrumadapter und liest die HE-MU-PHY-Metadaten aus dem TxVector.
-  Unterphase 4.5 ergänzt die wertbasierte Laufzeit- und Scheduler-Schnittstelle;
-  Unterphase 4.6 installiert sie mit `InstallDownlink` am AP und setzt am
-  tatsächlichen Sendezeitpunkt den getrennten Übertragungskanal. Automatisches
-  Sounding und MAC-Feedbackrahmen bleiben offen.
-- Der direkte Uplinkkern der Unterphase 4.7 verlangt pro Nutzer eine
-  Sendeantenne und Stream null, einen gemeinsamen AP-Empfänger sowie ideale
-  Zeit- und Frequenzsynchronisation. ZF verlangt zusätzlich
-  \(U\leq N_{\mathrm{rx,AP}}\) und vollen Rang; lineares MMSE bleibt bei
-  Rangverlust definiert. Unterphase 4.8 bindet den Kern an HE-Basic-Trigger
-  und echte HE-TB-PPDU-Metadaten, gruppiert exakt gleichzeitige Nutzer je RU
-  und meldet fehlende oder nicht gleichzeitige Teilnehmer explizit. Die
-  Gleichzeitigkeit wird über das vom Aufrufer beobachtete Empfangsintervall
-  eingebracht; automatische Trigger-Schedulerinstallation, Zeit-/
-  Frequenzoffsets und mehrere lokale Nutzerstreams bleiben offen.
-- MRT bleibt der eindeutige perfekte 2x1-MISO-Ein-Stream-Fall. Quantisierung
-  und positives CSI-Alter gelten nur für gleichleistungs-SVD. Wasserfüllung
-  bleibt auf unquantisiertes aktuelles CSI beschränkt, weil die semantische
-  Winkelrückmeldung einen semi-unitären Gleichleistungs-Precoder verlangt.
-- Die Auswahl speichert einen einzelnen unveränderlichen W[k]-Schnappschuss
-  pro Helper. Der Anwender muss die aktuelle Sendekanal-Matrix weiterhin
-  getrennt für SINR und PER bereitstellen und bei neuer CSI SelectPrecoding
-  erneut aufrufen. Das ist kein per-Link- oder per-Paket-Precodercache.
-- Die Inter-User-Interferenz der gleichzeitig durch denselben festen
-  MU-Precoder gesendeten Streams geht in Unterphase 4.2 frequenz- und
-  antennenabhängig in die MMSE-Kovarianz ein. Im HE-MU-Pfad der Unterphase 4.4
-  gilt das ausschließlich innerhalb derselben RU; verschiedene RUs sind
-  orthogonal. Andere zeitvariable externe Interferenz wird weiterhin erst
-  nach der MMSE-/EESM-Abstraktion durch InterferenceHelper skalar
-  berücksichtigt; ihre räumliche Kovarianz ist nicht modelliert.
-- SionnaMimoHelper übernimmt die Rauschzahl einmalig und setzt sie identisch am
-  Adapter sowie an beiden PHY-Helpern. Code ohne High-Level-API muss beide
-  Werte weiterhin manuell konsistent halten, da ns-3.40 das PHY-Attribut nicht
-  lesbar macht. Der Phase-4.4-Adapter verwendet deshalb seinen explizit
-  konfigurierten Wert für alle adressierten Empfänger.
-- Es existiert absichtlich keine mitgelieferte HE-EESM-Beta-Tabelle.
-  Frequenzselektive absolute PER-Prognosen benötigen vor der wissenschaftlichen
-  Nutzung eine dokumentierte Link-Level-Kalibrierung. Ohne diese Konfiguration
-  bricht das Modell früh ab.
-- TableBasedErrorRateModel ist eine AWGN-Referenz. Seine SNR-/PER-Kurven und
-  Paketlängenextrapolation stammen aus ns-3; ihre Grenzen gelten unverändert.
-- Perfekte RX-CSI bleibt bewusst idealisiert. Für die Precoderwahl trennt der
-  neue Alterungspfad die geschätzte CFR zum CSI-Zeitpunkt explizit von der CFR
-  zum Sendezeitpunkt und weist Alter, Aktualisierungsintervall und
-  Rückmeldedauer aus; eine automatische Kanalschätzung oder Ablaufsteuerung im
-  Helper existiert noch nicht.
-  Der 5.2.5-Benchmark entwickelt eingefrorene reale CFRs durch eine
-  analytische unitäre TX-Basisrotation bei fester Geometrie. Seine Alters-
-  und MMSE-/MI-Verluste sind keine physikalisch kalibrierte Doppler- oder
-  Mobilitätsvorhersage; gemeinsame Kapazität bleibt hier invariant.
-- Ohne W[k] gilt weiterhin genau ein Stream je TX-Antenne. Mit festem W[k]
-  sind kontrollierte Streamauswahl und
-  \(1\leq N_s\leq\min(N_\mathrm{tx},N_\mathrm{rx})\) für SU implementiert.
-  Im festen MU-Kern gilt zusätzlich
-  \(N_{s,\mathrm{ges}}\leq N_\mathrm{tx}\) und \(N_{s,u}\leq N_{\mathrm{rx},u}\).
-  Die ZF-/RZF-Auswahl der Unterphase 4.3 ist enger: $N_{s,u}=1$,
-  $N_{\mathrm{rx},u}=1$, $U\leq N_\mathrm{tx}$ und voller numerischer Rang auf
-  jedem Subcarrier.
-- Die MI-Kompression bleibt eine Diagnosemetrik; nur die explizit konfigurierte
-  EESM-Ausgabe wird an ErrorRateModel übergeben.
-- Standardmäßig werden explizit identifizierte Phase-4.1-Rohkanaleinträge nur
-  in ihrer gespeicherten TX-/RX-Richtung getroffen; identitätsfreie Legacy-Einträge
-  behalten die bisherige reziproke Cacheverwendung. Der explizite reziproke
-  AP-Stern aus Abschnitt 5.21 kanonisiert seine Links gesondert und transponiert
-  Rückkanäle unter der dort dokumentierten Portreziprozitätsannahme. Die
-  Precoder-Zustandsidentität enthält ebenfalls gerichtete TX-/RX-Knoten,
-  beide Arraykonfigurationen, Modus, Feedbackkonfiguration und CSI-Zeitpunkt.
-  Der Helper gibt diese Identität maschinenlesbar weiter, bindet sie aber
-  bewusst nicht an einen automatischen Laufzeitcache.
-- Der deterministische Beispielkanal ist eine gerichtete, normalisierte
-  Vorwärts-CFR. Das Ad-hoc-UDP-Beispiel setzt deshalb den ARP-Eintrag am Sender
-  statisch; so erzeugt die Infrastruktur keine rückwärts gerichtete HE-
-  Datennachricht mit inkompatiblen 2x1-Dimensionen. Normale Sionna-Cachepfade
-  sind davon nicht betroffen.
-
-Phase 3 ist mit Unterphase 3.5 abgeschlossen; Unterphase 4.1 ergänzt den
-gerichteten, atomar validierten Mehrnutzer-Kanalsnapshot. Unterphase 4.2
-verwendet ihn nun für einen festen, explizit zugeordneten gemeinsamen
-Downlink-Precoder, erhält die gesamte AP-Leistung und liefert gewünschte
-Leistung, Inter-User-Interferenz, Post-MMSE-SINR, EESM und PER je Nutzer. Der
-Phase-4.3-Kern leitet daraus für den dokumentierten Einantennen-/Ein-Stream-
-Fall deterministisches ZF oder explizit regularisiertes RZF ab, erhält die
-Gesamtleistung und lehnt nicht planbare Gruppen ab. Unterphase 4.4 bindet
-diesen gemeinsamen Zustand für echte HE-DL-MU-PPDUs an STA-ID, RU, MCS und
-NSS, begrenzt räumliche Interferenz auf dieselbe RU und übergibt erst nach der
-Matrixrechnung eine skalare PSD je adressiertem Empfänger. Der Helper führt
-parallel die unveränderten SU-Verträge durch den bisherigen festen-W[k]-Pfad.
-Einzelnutzer- und 1x1-Grenzfall sowie alle Phase-1-/2-/3-Pfade bleiben
-kompatibel. Die Laufzeit-CSI-/Scheduler-Schnittstelle der Unterphase 4.5
-verwaltet jetzt den neuesten exakten AP-/Gruppen-/RU-/NSS-Zustand, übernimmt
-Phase-3-Zeiten und installiert ausschließlich denselben gerichteten Snapshot
-im PHY. Unterphase 4.7 ergänzt getrennte Nutzerleistungen, gemeinsame
-ZF-/MMSE-Detektion und nutzerweise EESM/PER im direkten Uplink-Numerikkern.
-Unterphase 4.8 schließt Phase 4 mit dem HE-TB-/Triggeradapter, expliziter
-Gleichzeitigkeitsauswahl und dem erweiterten CPU-Phasenbeispiel ab.
-Automatische Sounding-/Feedbackabläufe, Synchronisationsfehler und eine
-vollständige MAC-Schedulerinstallation bleiben Forschungsgrenzen für Phase 5.
-
-### 8.1 Weitere Kalibrierung nach der allgemeinen BER-Abstraktion
-
-Die allgemeine parameterfreie BER-Abstraktion ist in Abschnitt 5.20 implementiert.
-Gepoolte EESM-Fits nach MCS/Codierungsfamilie und validierte spezifische Profile
-bleiben spätere Arbeit. Die vorhandene log(1+SINR)-MI-Diagnostik ist weiterhin
-keine PER-Abbildung. Eine universelle PER-Fehlergrenze wird nicht behauptet.
+Datierte Läufe, Messwerte und Abnahmebelege stehen im
+[Entwicklungs- und Validierungsprotokoll](doc/mimo-entwicklung-und-validierung.md)
+(Abschnitte 7.1–7.19). Hier steht der dauerhaft gültige Prüfumfang.
+
+| Suite oder Prüfung | Inhalt |
+| --- | --- |
+| `sionna` | Datenvertrag, Cache, SU-Adapter, MMSE und Precoding; echte HE-SU- und HE-DL-MU-Empfänge über `MultiModelSpectrumChannel` einschließlich korreliertem Fehlerfall und Mithörer |
+| `dl-mu-mimo-ru` | DL-MU-Kern: RU-Gruppenleistung, relative Gewichte, Tonauswahl, Invarianz außerhalb der RU |
+| `he-dl-mu-spectrum-ru` | belegte RU-Töne, Präambelraster 312,5/78,125 kHz, Mithörer und fremder AP |
+| `dl-mu-mimo-runtime` | Laufzeit-CSI, feste und korrelationsbasierte Gruppen, ZF/RZF, Negativfälle |
+| `ul-mu-mimo`, `he-ul-mu-mimo-phy-adapter` | UL-ZF/MMSE-Kern, HE-TB-/Triggeradapter, fehlende und nicht gleichzeitige Nutzer |
+| `he-effective-sinr-mapping` | BER-Formen, Inverse, AWGN-Parität von 22 MCS-/Codierungspaaren, SU/MU-Anwendung |
+| `sionna-mimo-csi-feedback` | Givens-Feedback, Quantisierung, CSI-Zeitachse |
+| `sionna-example-*` | ExampleAsTest-Referenzen: SU-Minimal, SU-Precoding positiv und negativ, Helper-Negativfälle, MU-Vergleich |
+| Python | `tests.test_mimo_data_contract`, `tests.unit_tests`, `tests/test_imports.py`, Werkzeugtests unter `tools/` |
+| Phase 5 | `tools/run_cpu_regressions.py` gegen die versionierten Referenzen unter `data/` |
+| MATLAB | unabhängige Gegenprüfungen in `doc/mu-mimo-matlab-validation.md` und `doc/he-error-matlab-validation.md` |
+
+Die letzten dokumentierten Gesamtläufe stehen in den Protokollabschnitten 7.18
+(9. November 2026, sieben native Suites) und 7.19 (10. November 2026).
+
+**Offener Befund vom 19. November 2026.** Die Referenz
+`test/sionna-example-mumimo.reflog` belegt keine PHY-Wirkung der
+MU-Abstraktion. In mehreren MU-Fällen meldet sie `model_PER=1`, zum Beispiel
+`mu-rzf`/korreliert/aktuell mit 0,7 dB SINR bei MCS 5, aber zugleich
+`failed=0`, vollständige Zustellung und für alle MU-Verfahren, Kanäle und
+CSI-Zeiten denselben Goodput. Nach Codeanalyse ist die Ursache die
+Kanalverdrahtung von `examples/ns3_wifi_mumimo.cc`: Das Beispiel hängt zuerst
+ein `ConstantSpectrumPropagationLossModel` (60 dB) und danach den
+Sionna-Adapter an denselben Kanal. Damit ist der Adapter Kopf der Kette, und
+ns-3.40 verwirft sein Ergebnis (Abschnitt 6.8). Die PHY empfängt nur die
+Sende-PSD minus 60 dB. Das erklärt auch die SU-Diagnose-SNR von etwa 97 dB
+statt der erwarteten 37 dB, weil der Adapter die PSD ohne Pfadverlust sieht.
+Die Goodputs dieses Beispiels zeigen daher nur den Airtime-Gewinn
+gleichzeitiger Übertragung. Nicht betroffen sind nach derselben Analyse die
+PHY-Empfangstests der Suite `sionna`, die SU-Beispiele und die
+Performanzbeispiele, denn sie verwenden genau ein Spectrummodell mit skalarem
+Pfadverlust. Ein bestätigender Lauf und die Korrektur sind Teilphase 6.1 des
+[Verbesserungsplans](doc/mu-mimo-improvement-plan-2026-11-19.md).
+
+## 8. Bekannte Grenzen
+
+**Kanal und IPC**
+
+- Der Server verwendet ein gemeinsames TX- und ein gemeinsames RX-Array. Der
+  Snapshotvertrag (Abschnitt 4.5) kann heterogene RX-Geometrien abbilden, das
+  Raytracing nicht.
+- Knoten ohne explizite Orientierung behalten die Serverorientierung
+  [0, −180, 0].
+- Der reziproke Rückkanal (Abschnitt 5.21) ist ideale Portreziprozität ohne
+  RF-Kalibrierfehler und keine unabhängige Uplink-Messung.
+
+**Empfänger und PHY-Kopplung**
+
+- Perfekte RX-Kanalkenntnis, ideale Synchronisation, keine
+  Kanalschätzfehler.
+- Externe Interferenz (andere Sender, fremde BSS) wirkt skalar nach der
+  Detektion; ihre räumliche und frequenzabhängige Kovarianz ist nicht
+  modelliert. Für Mithörer und fremde Empfänger erscheint eine MU-PPDU mit der
+  Gleichleistungsannahme je Sendeantenne statt mit ihrem Strahlmuster.
+- Nicht-HE-Kontrollrahmen und gemeinsame Präambel verwenden das erste
+  RX-Antennenpaar beziehungsweise gleiche Leistung je Sendeantenne.
+- Der Spectrumadapter hält genau einen SU-Precoder, einen DL-MU-Zustand und
+  einen Übertragungssnapshot. Je Kanal wird damit ein AP unterstützt; mehrere
+  BSS mit eigenem Precoding sind nicht darstellbar.
+- Der Adapter muss das einzige `SpectrumPropagationLossModel` des Kanals sein
+  (Abschnitt 6.8).
+- Die Rauschzahl muss am Adapter und an der PHY identisch sein; ns-3.40 macht
+  `RxNoiseFigure` nicht lesbar. `SionnaMimoHelper` setzt beide.
+
+**SU-MIMO**
+
+- MRT nur für perfektes aktuelles MISO-CSI mit einem Stream. Quantisierung und
+  CSI-Alterung nur für Gleichleistungs-SVD; Wasserfüllung nur mit
+  unquantisiertem aktuellem CSI.
+- Der Helper speichert einen Precoder-Schnappschuss; es gibt keinen
+  automatischen Sounding-Ablauf, keinen MAC-Feedbacktransport und keinen
+  Precodercache je Link oder Paket.
+- Minstrel-HT exploriert NSS und MCS langsam und bewertet mit der Dauer des
+  ersten MPDUs; bei vielen Antennen begrenzt das den Durchsatz deutlich
+  (Protokoll 7.19).
+
+**Downlink-MU-MIMO**
+
+- Eine Antenne und ein Stream je Station, Gruppen von 2 bis $N_\mathrm{tx}$
+  Nutzern, Vollband-RU; kein OFDMA mit MU-MIMO.
+- Nur `PERFECT_CHANNEL` als MU-Rückmeldung; quantisierte MU-Rückmeldung und
+  rekonstruierte SU-Precoder werden abgelehnt.
+- Kein Sounding-Overhead. Der Live-Sionna-Provider des MU-Performanzbeispiels
+  liefert nur aktuelle CSI.
+- ZF und RZF arbeiten auf der einheitsnormierten CFR. Für ZF ist das
+  unerheblich, weil Zeilenskalierung nur die Spaltennormen ändert. RZF mit
+  frei gewähltem $\alpha$ ist bei ungleichen Pfadverlusten kein
+  MMSE-Precoder.
+- Die Leistungsnorm ist eine Summenleistung je Subcarrier; eine Grenze je
+  Sendeantenne gibt es nicht.
+- Der MU-TxVector verwendet BCC und MCS 0–9. 802.11ax verlangt für RUs mit mehr
+  als 242 Tönen LDPC; MU bei 40, 80 und 160 MHz ist daher nicht
+  standardkonform.
+- Im `IDEAL_CSI`-Pfad ist das Guard-Intervall fest 800 ns, unabhängig von
+  `HeConfiguration`.
+- `IDEAL_CSI` ist Genie-Ratenwahl mit Kenntnis von Kanal, Empfangsgewinn und
+  Fehlermodell der Station.
+- Der SU-Fallback des Schedulers verwendet MRT mit perfekter aktueller CSI,
+  auch wenn MU gealterte CSI nutzt. Mit gealterter CSI begünstigt das SU.
+
+**Uplink-MU-MIMO**
+
+- Nur wertbasierter Kern und HE-TB-Adapter; `ComputeUlMuInfo` des
+  Downlink-Schedulers liefert keine Trigger, ein UL-MU-Ablauf im Simulator
+  fehlt.
+- Eine Sendeantenne und ein Stream je Station, ideale Synchronisation; die
+  Gleichzeitigkeit gibt der Aufrufer über beobachtete Empfangsintervalle vor.
+
+**Fehlerabbildung und Kalibrierung**
+
+- Die mittlere uncodierte BER ist eine parameterfreie Näherung ohne
+  universelle PER-Genauigkeit. Gegen den MCS-0-Piloten beträgt der mittlere
+  absolute PER-Fehler 0,10 (AWGN) beziehungsweise 0,12 (frequenzselektiv),
+  siehe Abschnitt 5.20.
+- EESM benötigt explizite Betas je MCS; das kalibrierte Profil gilt nur für
+  HE-MCS 0, BCC, 32 Byte, 1x1, 20 MHz und 800 ns GI.
+- `TableBasedErrorRateModel` ist eine AWGN-Referenz; für BCC fällt MCS 10/11
+  auf `YansErrorRateModel` zurück.
+- Die MI-Kompression ist nur eine Diagnosemetrik.
+
+**Vergleichbarkeit der Performanzbeispiele**
+
+- Das MU-Performanzbeispiel verwendet standardmäßig adaptive Gruppen mit
+  `IDEAL_CSI`-Raten und BCC; das SU-Performanzbeispiel verwendet Minstrel und
+  LDPC. Durchsatzunterschiede enthalten deshalb Ratenwahl- und
+  Codierungseffekte zusätzlich zum räumlichen Multiplexing.
+- Die dokumentierten Läufe sind Einzel-Seed-Läufe mit statischen Positionen.
+
+### 8.1 Nächste Schritte
+
+Die oben genannten Grenzen mit dem größten Einfluss auf MU-Ergebnisse sind im
+[Verbesserungsplan](doc/mu-mimo-improvement-plan-2026-11-19.md) als Phase 6
+eingeplant: Korrektur des MU-Beispiels und automatische Konsistenzprüfung von
+Modell- und PHY-PER, standardkonformer und vergleichbarer MU-TxVector, gleiche
+Ratenwahlklasse für SU und MU, Scheduler als ns-3-Objekt mit
+Standardprovider, senderbezogener Adapterzustand, quantisierte MU-Rückmeldung,
+Sounding-Overhead mit gealterter CSI und ein SNR-basierter MMSE-Precoder.
+UL-MU im Simulationsablauf, Mehrantennen-Stationen im MU-Betrieb und EHT
+bleiben danach offen.
 
 ## 9. Ausführung
 
@@ -4633,6 +2745,7 @@ Vom ns-3.40-Verzeichnis:
     ./test.py -s he-dl-mu-spectrum-ru
     ./test.py -s he-ul-mu-mimo-phy-adapter
     ./test.py -s ul-mu-mimo
+    ./test.py -s he-effective-sinr-mapping
     ./test.py -s dl-mu-mimo-runtime
     ./test.py -s sionna-mimo-csi-feedback
     ./test.py -s sionna-example-sumimo-minimal
@@ -4647,6 +2760,14 @@ Vom ns-3.40-Verzeichnis:
       --quantization=coarse --csiUpdateIntervalMs=5 --feedbackDelayMs=2"
 
     ./ns3 run "ns3_wifi_mumimo --eesmBetaLinear=2 --rzfAlpha=0.25 --verify=1"
+
+Zu `sionna-example-mumimo` siehe den offenen Befund in Abschnitt 7.
+
+Die Sionna-gestützten Performanzbeispiele, ihre Shellrunner, Sweeps und
+Optionen (Gruppierung, Ratenwahl, Rückkanal, Transport) sind in
+`examples/performance-sionna-mumimo-monolith.md`,
+`examples/performance-sionna-mimo.md` und
+`examples/performance-sionna-transport-comparison.md` beschrieben.
 
 Phase 5 im dokumentierten CPU-Environment, jeweils mit neuem Ausgabeordner:
 

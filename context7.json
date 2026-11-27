@@ -20,7 +20,9 @@
   "excludeFiles": [
     "AGENTS.md",
     "ns3sionna_mimo_model.md",
-    "ns3sionna_mimo_model.pdf"
+    "ns3sionna_mimo_model.pdf",
+    "doc/mimo-entwicklung-und-validierung.md",
+    "doc/mu-mimo-improvement-plan-2026-11-19.md"
   ],
   "rules": [
     "Use the MIMO fork and feature/su-mimo-minimal branch; upstream ns3sionna documentation may describe only the legacy scalar channel.",
