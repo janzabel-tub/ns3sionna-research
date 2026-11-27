@@ -2151,7 +2151,7 @@ tatsächlich gesendete PPDUs.
 
 ### 5.23 Integrationspatches für ns-3.40
 
-`CMakeLists.txt` des Moduls prüft beim Konfigurieren vier Patches gegen den
+`CMakeLists.txt` des Moduls prüft beim Konfigurieren fünf Patches gegen den
 ns-3-Baum und wendet fehlende vorwärts an. Sie halten die Kernänderungen klein:
 
 | Patch | Änderung | Zweck |
@@ -2160,6 +2160,7 @@ ns-3-Baum und wendet fehlende vorwärts an. Sie halten die Kernänderungen klein
 | `ns-3.40-mimo-stream-limits.patch` | HT-Entität und HT-Capabilities auf vier Streams begrenzt; Stream-Capability-Abfrage nutzt HE-NSS bis acht; VHT-MCS 9 bei 20 MHz für NSS 6 zulässig | PHYs mit mehr als vier Streams |
 | `ns-3.40-external-mu-rate.patch` | `MinstrelHtWifiManager::SetExternalDataRate` | extern gewählte MU-Raten aus dem SU-Lernen ausschließen |
 | `ns-3.40-minstrel-he-mcs-list.patch` | Minstrel-Initialisierung verwendet die lokale HE-MCS-Liste | STA-MCS-Grenze 9 ohne Zugriff auf zwölf vorausgesetzte Einträge |
+| `ns-3.40-he-sig-coding.patch` | `HePpdu` führt ein Codierungsfeld im HE-SU- und HE-MU-SIG-Header und setzt LDPC beim Rekonstruieren des TxVectors | ohne Patch verwirft `WifiPhy::Send` mit `ResetTxVector()` die Codierung; jeder HE-Empfänger dekodiert dann BCC, auch bei LDPC-Sendung |
 
 ## 6. High-Level-API
 

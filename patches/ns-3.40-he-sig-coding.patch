@@ -1,0 +1,57 @@
+--- a/src/wifi/model/he/he-ppdu.h
++++ b/src/wifi/model/he/he-ppdu.h
+@@ -71,6 +71,7 @@
+         uint8_t m_bandwidth{0}; ///< Bandwidth field
+         uint8_t m_giLtfSize{0}; ///< GI+LTF Size field
+         uint8_t m_nsts{0};      ///< NSTS
++        uint8_t m_coding{0};    ///< Coding field: 0 for BCC, 1 for LDPC
+     };                          // struct HeSuSigHeader
+ 
+     /**
+@@ -102,6 +103,8 @@
+         HeSigBContentChannels m_contentChannels; //!< HE SIG-B Content Channels
+         std::optional<Center26ToneRuIndication>
+             m_center26ToneRuIndication; //!< center 26 tone RU indication in SIG-B common subfields
++        uint8_t m_coding{0}; //!< Coding of all users (0 BCC, 1 LDPC); 802.11ax carries it per
++                             //!< user in HE-SIG-B, the WifiTxVector has a single LDPC flag
+     };                                  // struct HeMuSigHeader
+ 
+     /// type of the HE-SIG PHY header
+--- a/src/wifi/model/he/he-ppdu.cc
++++ b/src/wifi/model/he/he-ppdu.cc
+@@ -147,7 +147,8 @@
+             .m_center26ToneRuIndication =
+                 (txVector.GetChannelWidth() >= 80)
+                     ? std::optional{txVector.GetCenter26ToneRuIndication()}
+-                    : std::nullopt});
++                    : std::nullopt,
++            .m_coding = txVector.IsLdpc() ? uint8_t{1} : uint8_t{0}});
+     }
+     else
+     {
+@@ -159,7 +160,8 @@
+             .m_bandwidth = GetChannelWidthEncodingFromMhz(txVector.GetChannelWidth()),
+             .m_giLtfSize = GetGuardIntervalAndNltfEncoding(txVector.GetGuardInterval(),
+                                                            2 /*NLTF currently unused*/),
+-            .m_nsts = GetNstsEncodingFromNss(txVector.GetNss())});
++            .m_nsts = GetNstsEncodingFromNss(txVector.GetNss()),
++            .m_coding = txVector.IsLdpc() ? uint8_t{1} : uint8_t{0}});
+     }
+ }
+ 
+@@ -186,6 +188,7 @@
+         txVector.SetChannelWidth(GetChannelWidthMhzFromEncoding(heSigHeader->m_bandwidth));
+         txVector.SetGuardInterval(GetGuardIntervalFromEncoding(heSigHeader->m_giLtfSize));
+         txVector.SetBssColor(heSigHeader->m_bssColor);
++        txVector.SetLdpc(heSigHeader->m_coding == 1);
+     }
+     else if (IsUlMu())
+     {
+@@ -207,6 +210,7 @@
+                          heSigHeader->m_sigBCompression,
+                          GetMuMimoUsersFromEncoding(heSigHeader->m_muMimoUsers));
+         txVector.SetSigBMode(HePhy::GetVhtMcs(heSigHeader->m_sigBMcs));
++        txVector.SetLdpc(heSigHeader->m_coding == 1);
+         const auto p20Index = m_operatingChannel.GetPrimaryChannelIndex(20);
+         txVector.SetRuAllocation(heSigHeader->m_ruAllocation, p20Index);
+         if (heSigHeader->m_center26ToneRuIndication.has_value())

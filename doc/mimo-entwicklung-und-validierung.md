@@ -25,6 +25,13 @@ Abschnitt 5.19 auf den [Phase-5-Messvertrag](phase5-messvertrag.md).
   gealterte CSI und fester Precoder führen zu hoher PER. Die numerischen
   Diagnosewerte des Adapters selbst sind
   davon nicht betroffen.
+- **LDPC am Empfänger (bis 27. November 2026):** ns-3.40 rekonstruierte den
+  Empfangs-TxVector einer HE-PPDU aus SIG-Feldern ohne Codierungsbit. Jede
+  HE-PPDU wurde daher mit BCC-Tabellen bewertet, MCS 10 und 11 mit dem
+  Yans-Ersatz, auch wenn der Sender LDPC verwendete. Das betrifft alle Läufe mit
+  `ldpc=true`, insbesondere die SU-Performanzergebnisse mit dem Standard
+  `LDPC=true` (Abschnitt 7.19). Läufe ohne LDPC und alle
+  ExampleAsTest-Referenzen sind nicht betroffen (Abschnitt 7.23).
 - **EESM-Betas:** Seit der allgemeinen BER-Abbildung (Modelldokument,
   Abschnitt 5.20) verlangen SU- und MU-Pfade ein Beta nur bei explizit
   gewähltem EESM. Ältere Aussagen, ohne Beta breche das Modell ab, gelten nur
@@ -2028,3 +2035,25 @@ nicht aktueller CSI und falscher Raster) bestanden. Die Bytegleichheit von
 `ns3_wifi_mumimo`, der ExampleAsTest-Referenzen und der CSVs eines kurzen
 MU-Performanzlaufs prüft der gemeinsame Abschlusslauf (Abschnitt 7.25).
 
+### 7.23 Korrektur: LDPC-Codierung am HE-Empfänger
+
+Stand 27. November 2026. Gefunden mit der PER-Prüfung der Teilphase 6.4: Auf
+einer festen 4×4-CFR sagte die Ratenwahl für NSS 2, MCS 8, LDPC und
+1500 Byte eine PER von 0,0086 voraus, der Adapter meldete für dieselbe
+effektive SINR von 22,1 dB aber 0,898. Ursache ist `HePpdu` in ns-3.40:
+`SetHeSigHeader` speichert keine Codierung, und `WifiPhy::Send` ruft
+`ResetTxVector()` auf, damit der Empfänger den TxVector aus den SIG-Feldern
+rekonstruiert. Der rekonstruierte TxVector ist deshalb immer BCC. Adapter und
+PHY bewerteten so beide BCC, konsistent untereinander, aber nicht mit der
+gesendeten Codierung.
+
+`patches/ns-3.40-he-sig-coding.patch` ergänzt `HeSuSigHeader` und
+`HeMuSigHeader` um ein Feld `m_coding` (0 BCC, 1 LDPC), setzt es aus
+`txVector.IsLdpc()` und stellt es in `SetTxVectorFromPhyHeaders` wieder her.
+802.11ax signalisiert die Codierung bei SU in HE-SIG-A und bei MU je Nutzer in
+HE-SIG-B; da der ns-3.40-TxVector nur ein Kennzeichen führt, trägt der
+MU-Header einen gemeinsamen Wert. Neuer Testfall in `dl-mu-mimo-runtime`:
+HE-SU- und HE-MU-PPDUs behalten nach `ResetTxVector()` BCC beziehungsweise
+LDPC. Mit dem Patch besteht die PER-Prüfung der Teilphase 6.4 (Abschnitt
+7.24). Ergebnisse früherer Läufe mit `ldpc=true` gelten als BCC-Ergebnisse
+(Korrekturen am Anfang dieses Protokolls).

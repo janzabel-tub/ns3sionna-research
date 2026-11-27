@@ -6,6 +6,10 @@
 #include "ns3/double.h"
 #include "ns3/enum.h"
 #include "ns3/he-configuration.h"
+#include "ns3/he-phy.h"
+#include "ns3/he-ppdu.h"
+#include "ns3/vht-phy.h"
+#include "ns3/wifi-phy-operating-channel.h"
 #include "ns3/mobility-helper.h"
 #include "ns3/multi-model-spectrum-channel.h"
 #include "ns3/node-container.h"
@@ -560,6 +564,53 @@ class DlMuMimoRuntimeFixedTransmissionTest : public TestCase
     }
 };
 
+// ns-3.40 rebuilt the receiver's TxVector from HE-SIG fields that had no coding
+// bit, so every HE PPDU was received as BCC. ns-3.40-he-sig-coding.patch keeps
+// the coding through WifiPhy::Send's ResetTxVector().
+class HePpduCodingTest : public TestCase
+{
+  public:
+    HePpduCodingTest()
+        : TestCase("HE SU and DL MU PPDUs keep LDPC through PHY header reconstruction")
+    {
+    }
+
+  private:
+    void DoRun() override
+    {
+        WifiPhyOperatingChannel channel;
+        channel.SetDefault(20, WIFI_STANDARD_80211ax, WIFI_PHY_BAND_5GHZ);
+        WifiMacHeader header;
+        header.SetType(WIFI_MAC_QOSDATA);
+        for (bool ldpc : {false, true})
+        {
+            WifiTxVector su;
+            su.SetMode(HePhy::GetHeMcs(7));
+            su.SetPreambleType(WIFI_PREAMBLE_HE_SU);
+            su.SetChannelWidth(20);
+            su.SetGuardInterval(800);
+            su.SetNss(1);
+            su.SetLdpc(ldpc);
+            auto suPpdu = Create<HePpdu>(Create<WifiPsdu>(Create<Packet>(100), header), su,
+                                         channel, MicroSeconds(100), 1);
+            suPpdu->ResetTxVector();
+            NS_TEST_ASSERT_MSG_EQ(suPpdu->GetTxVector().IsLdpc(), ldpc,
+                                  "HE SU coding lost in PHY header reconstruction");
+
+            auto info = MakeInfo({7, 11});
+            info.txParams.m_txVector.SetLdpc(ldpc);
+            info.txParams.m_txVector.SetSigBMode(VhtPhy::GetVhtMcs0());
+            WifiConstPsduMap psdus(info.psduMap.begin(), info.psduMap.end());
+            auto muPpdu = Create<HePpdu>(psdus, info.txParams.m_txVector, channel,
+                                         MicroSeconds(100), uint64_t{2},
+                                         HePpdu::PSD_NON_HE_PORTION);
+            muPpdu->ResetTxVector();
+            NS_TEST_ASSERT_MSG_EQ(muPpdu->GetTxVector().IsLdpc(), ldpc,
+                                  "HE MU coding lost in PHY header reconstruction");
+        }
+    }
+};
+
 // Phase 6.2: coding and guard interval of the HE MU TxVector that the Sionna
 // downlink scheduler builds with IDEAL_CSI rates. Fixed flat CFR, AP with two
 // antennas, two one-antenna STAs with orthogonal channels, 60 dB path loss.
@@ -874,6 +925,7 @@ class DlMuMimoRuntimeTestSuite : public TestSuite
         AddTestCase(new DlMuMimoRuntimeSelectionTest, TestCase::QUICK);
         AddTestCase(new DlMuMimoRuntimeRejectionTest, TestCase::QUICK);
         AddTestCase(new DlMuMimoRuntimeFixedTransmissionTest, TestCase::QUICK);
+        AddTestCase(new HePpduCodingTest, TestCase::QUICK);
         AddTestCase(new DlMuMimoSchedulerTxVectorTest, TestCase::QUICK);
         AddTestCase(new SionnaDlMuMimoSchedulerAttributeTest, TestCase::QUICK);
     }
