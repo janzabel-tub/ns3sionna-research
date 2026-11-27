@@ -428,7 +428,7 @@ class SionnaMimoDownlinkScheduler final : public MultiUserScheduler
         return false;
     }
 
-    using RateTable = std::map<uint32_t, std::array<double, 10>>;
+    using RateTable = std::map<uint32_t, std::array<double, 12>>;
 
     Ptr<WifiNetDevice> Station(uint32_t userId) const
     {
@@ -436,12 +436,34 @@ class SionnaMimoDownlinkScheduler final : public MultiUserScheduler
             [userId](const auto& b) { return b.userId == userId; })->stationDevice;
     }
 
+    // LDPC when the AP and every group member support it, as ns-3 decides for
+    // SU (WifiRemoteStationManager::UseLdpcForDestination). 802.11ax allows BCC
+    // only up to HE-MCS 9 and on RUs of at most 242 tones.
+    bool UseLdpc(const std::vector<Candidate>& users) const
+    {
+        const auto manager = GetWifiRemoteStationManager(m_linkId);
+        return std::all_of(users.begin(), users.end(), [&manager](const auto& u) {
+            return manager->UseLdpcForDestination(u.address);
+        });
+    }
+
+    static uint8_t MaxMcs(bool ldpc)
+    {
+        return ldpc ? 11 : 9;
+    }
+
+    uint16_t GuardIntervalNs() const
+    {
+        return m_apMac->GetHeConfiguration()->GetGuardInterval().GetNanoSeconds();
+    }
+
     WifiTxVector MuVector(const std::vector<Candidate>& users) const
     {
         WifiTxVector tx;
         tx.SetPreambleType(WIFI_PREAMBLE_HE_MU);
         tx.SetChannelWidth(m_allowedWidth);
-        tx.SetGuardInterval(800);
+        tx.SetGuardInterval(GuardIntervalNs());
+        tx.SetLdpc(UseLdpc(users));
         tx.SetBssColor(m_apMac->GetHeConfiguration()->GetBssColor());
         for (const auto& u : users)
             tx.SetHeMuUserInfo(u.staId, {{HeRu::GetRuType(m_allowedWidth), 1, true}, u.mcs, 1});
@@ -513,7 +535,7 @@ class SionnaMimoDownlinkScheduler final : public MultiUserScheduler
         {
             std::vector<double> tones;
             for (auto sc : bins) tones.push_back(link.GetUserById(u.userId).GetSinrLinear(sc, 0));
-            for (uint8_t mcs = 0; mcs < 10; ++mcs)
+            for (uint8_t mcs = 0; mcs < 12; ++mcs)
                 if (m_rateMapping->GetEffectiveSinrModel() != SionnaMimoEffectiveSinrModel::EESM ||
                     m_rateMapping->HasEesmBeta(mcs))
                     rates[u.userId][mcs] = m_rateMapping->CalculateEffectiveSinr(tones, mcs);
@@ -579,10 +601,11 @@ class SionnaMimoDownlinkScheduler final : public MultiUserScheduler
         // Start at each user's highest supported rate. A low-rate start can trap
         // coordinate search: speeding up only one user leaves the common PPDU
         // duration unchanged, so an equally fast group is never considered.
+        const uint8_t maxMcs = MaxMcs(UseLdpc(users));
         for (auto& u : users)
         {
             const auto capabilities = GetWifiRemoteStationManager(m_linkId)->GetStationHeCapabilities(u.address);
-            for (uint8_t mcs = 0; mcs < 10; ++mcs)
+            for (uint8_t mcs = 0; mcs <= maxMcs; ++mcs)
                 if (capabilities && capabilities->IsSupportedRxMcs(mcs) && rates.at(u.userId)[mcs] > 0)
                     u.mcs = mcs;
         }
@@ -592,7 +615,7 @@ class SionnaMimoDownlinkScheduler final : public MultiUserScheduler
             {
                 uint8_t best = u.mcs;
                 double score = -1;
-                for (uint8_t mcs = 0; mcs < 10; ++mcs)
+                for (uint8_t mcs = 0; mcs <= maxMcs; ++mcs)
                 {
                     u.mcs = mcs;
                     const auto value = RateScore(users, rates, sizes);
@@ -682,9 +705,9 @@ class SionnaMimoDownlinkScheduler final : public MultiUserScheduler
         DlMuInfo candidateInfo;
         candidateInfo.txParams.m_txVector.SetPreambleType(WIFI_PREAMBLE_HE_MU);
         candidateInfo.txParams.m_txVector.SetChannelWidth(m_allowedWidth);
-        candidateInfo.txParams.m_txVector.SetGuardInterval(
-            m_apMac->GetHeConfiguration()->GetGuardInterval().GetNanoSeconds());
+        candidateInfo.txParams.m_txVector.SetGuardInterval(GuardIntervalNs());
         candidateInfo.txParams.m_txVector.SetBssColor(m_apMac->GetHeConfiguration()->GetBssColor());
+        bool bccExcluded = false;
 
         for (std::size_t index = 0; index < m_stationBindings.size(); ++index)
         {
@@ -713,6 +736,13 @@ class SionnaMimoDownlinkScheduler final : public MultiUserScheduler
             if (!GetWifiRemoteStationManager(m_linkId)->GetHeSupported(address))
             {
                 if (status) status->eligibility = "not_he_capable";
+                continue;
+            }
+            if (ru.GetRuType() > HeRu::RU_242_TONE &&
+                !GetWifiRemoteStationManager(m_linkId)->UseLdpcForDestination(address))
+            {
+                if (status) status->eligibility = "bcc_ru_not_allowed";
+                bccExcluded = true;
                 continue;
             }
             Ptr<WifiMpdu> mpdu = m_edca->PeekNextMpdu(m_linkId, tid, address);
@@ -744,7 +774,25 @@ class SionnaMimoDownlinkScheduler final : public MultiUserScheduler
         }
         if (candidates.size() < 2)
         {
+            if (bccExcluded)
+            {
+                ++m_rejectedGroups;
+                return RejectGroup("bcc_ru_not_allowed");
+            }
             return RejectGroup("fewer_than_two_candidates");
+        }
+        if (m_rateControl == SionnaMimoDownlinkRateControl::STATION_MANAGER)
+        {
+            const bool ldpc = UseLdpc(candidates);
+            for (const auto& candidate : candidates)
+            {
+                if (candidate.mcs > MaxMcs(ldpc))
+                {
+                    ++m_rejectedGroups;
+                    return RejectGroup("invalid_rate", "BCC allows HE-MCS 0-9");
+                }
+            }
+            candidateInfo.txParams.m_txVector.SetLdpc(ldpc);
         }
 
         if (m_rateControl == SionnaMimoDownlinkRateControl::IDEAL_CSI)
@@ -789,8 +837,7 @@ class SionnaMimoDownlinkScheduler final : public MultiUserScheduler
         DlMuInfo finalInfo;
         finalInfo.txParams.m_txVector.SetPreambleType(WIFI_PREAMBLE_HE_MU);
         finalInfo.txParams.m_txVector.SetChannelWidth(m_allowedWidth);
-        finalInfo.txParams.m_txVector.SetGuardInterval(
-            m_apMac->GetHeConfiguration()->GetGuardInterval().GetNanoSeconds());
+        finalInfo.txParams.m_txVector.SetGuardInterval(GuardIntervalNs());
         finalInfo.txParams.m_txVector.SetBssColor(m_apMac->GetHeConfiguration()->GetBssColor());
         std::vector<Candidate> selected;
         for (const auto& selectedUser : selection->GetUsers())
@@ -815,6 +862,7 @@ class SionnaMimoDownlinkScheduler final : public MultiUserScheduler
             ++m_rejectedGroups;
             return RejectGroup("fewer_than_two_selected");
         }
+        finalInfo.txParams.m_txVector.SetLdpc(UseLdpc(selected));
 
         const Time available = m_initialFrame ? Time::Min() : m_availableTime;
         for (const auto& candidate : selected)

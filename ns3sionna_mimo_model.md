@@ -69,7 +69,8 @@ der Grenzen steht in Abschnitt 8.
   Sendezeitpunkt; CSI-Alterung ist nur mit synthetischen Providern nutzbar.
 - Sounding (NDPA, NDP, Trigger, Beamforming-Berichte) belegt keine Sendezeit.
 - MU-Stationen besitzen eine Antenne und einen Stream; der MU-Scheduler nutzt
-  die Vollband-RU, BCC und HE-MCS 0–9.
+  die Vollband-RU, LDPC mit HE-MCS 0–11, wenn AP und alle Gruppenmitglieder es
+  unterstützen, sonst BCC mit HE-MCS 0–9 und nur auf der 242-Ton-RU (20 MHz).
 - Die ideale MU-Ratenwahl (`IDEAL_CSI`) kennt Kanal, Empfangsgewinn und
   Fehlermodell der Empfänger.
 - Externe Interferenz wirkt skalar nach der Detektion.
@@ -2037,9 +2038,27 @@ oder 160 MHz beträgt und der PHY-Betriebsbreite entspricht. Das Kopf-MPDU der
 EDCA-Warteschlange muss QoS-Daten tragen; seine TID gilt für alle Nutzer. Eine
 gebundene Station ist Kandidat, wenn sie assoziiert ist, eine
 BlockAck-Vereinbarung für diese TID besitzt, HE unterstützt und ein sendbares
-MPDU hat. Mit weniger als zwei Kandidaten oder bei abgelehnter Gruppe sendet
-der AP SU. Der HE-MU-TxVector verwendet die Vollband-RU (242, 484, 996 oder
-2×996 Töne), NSS eins je Nutzer und BCC.
+MPDU hat. Auf RUs mit mehr als 242 Tönen ist eine Station zusätzlich nur
+Kandidat, wenn AP und Station LDPC unterstützen; sonst lautet ihre Eignung
+`bcc_ru_not_allowed`, und bleiben deshalb weniger als zwei Kandidaten, lehnt der
+Scheduler die Gruppe mit demselben Ergebnis ab. Mit weniger als zwei Kandidaten
+oder bei abgelehnter Gruppe sendet der AP SU.
+
+Der HE-MU-TxVector verwendet die Vollband-RU (242, 484, 996 oder 2×996 Töne),
+NSS eins je Nutzer, das Guard-Intervall aus `HeConfiguration` und die
+Codierung
+
+\[
+  \mathrm{LDPC}(\mathcal G) = \mathrm{LDPC}_\mathrm{AP} \wedge
+    \bigwedge_{u\in\mathcal G} \mathrm{LDPC}_u,\qquad
+  m_\mathrm{max}(\mathcal G) =
+  \begin{cases} 11 & \text{LDPC} \\ 9 & \text{BCC,}\end{cases}
+\]
+
+dieselbe Regel wie `WifiRemoteStationManager::UseLdpcForDestination` für SU.
+802.11ax erlaubt BCC nur bis HE-MCS 9 und auf RUs bis 242 Töne. Liefert der
+RemoteStationManager für eine BCC-Gruppe einen MCS über 9, wird die Gruppe als
+`invalid_rate` abgelehnt.
 
 **Ratenquelle.** Mit `STATION_MANAGER` übernimmt jeder Nutzer den MCS, den der
 RemoteStationManager (zum Beispiel Minstrel) für eine SU-Übertragung an ihn
@@ -2057,7 +2076,7 @@ ist
 mit der über die RU-Töne integrierten AP-Sendeleistung $P_\mathrm{RU}$, dem
 Empfangsgewinn $G_{\mathrm{rx},u}$ der Station, dem Wideband-Verlust $L_u$,
 $T=290\,\mathrm{K}$ und der Kanalbreite $B$. Für jeden MCS
-$m\in\{0,\ldots,9\}$ liefert die gewählte Abbildung (Abschnitt 5.20 oder 5.6)
+$m\in\{0,\ldots,11\}$ liefert die gewählte Abbildung (Abschnitt 5.20 oder 5.6)
 $\gamma_{\mathrm{eff},u}(m)$. Diese Tabellen werden nur bei exakt
 unverändertem Kanal, Verlust, Frequenzraster, Empfangsgewinn und
 Sendeleistung wiederverwendet.
@@ -2078,7 +2097,8 @@ MPDU nicht hinzugefügt werden kann oder die PPDU-Höchstdauer oder die
 verbleibende TXOP überschritten wird. Vor der Aggregation wird $L_u$ aus der
 Warteschlange, der A-MPDU-Grenze und der PPDU-Höchstdauer geschätzt. Die
 MCS-Suche beginnt je Nutzer beim höchsten unterstützten MCS mit positiver
-effektiver SINR und führt zwei Koordinatendurchläufe über MCS 0–9 aus. Nach der
+effektiver SINR und führt zwei Koordinatendurchläufe über MCS
+$0,\ldots,m_\mathrm{max}(\mathcal G)$ aus. Nach der
 nativen Aggregation wird einmal mit den tatsächlichen PSDU-Größen
 nachoptimiert; der verfeinerte TxVector wird nur übernommen, wenn alle MPDUs
 die nativen Grenzen weiter einhalten.
@@ -2604,7 +2624,7 @@ Datierte Läufe, Messwerte und Abnahmebelege stehen im
 | `sionna` | Datenvertrag, Cache, SU-Adapter, MMSE und Precoding; echte HE-SU- und HE-DL-MU-Empfänge über `MultiModelSpectrumChannel` einschließlich korreliertem Fehlerfall und Mithörer |
 | `dl-mu-mimo-ru` | DL-MU-Kern: RU-Gruppenleistung, relative Gewichte, Tonauswahl, Invarianz außerhalb der RU |
 | `he-dl-mu-spectrum-ru` | belegte RU-Töne, Präambelraster 312,5/78,125 kHz, Mithörer und fremder AP |
-| `dl-mu-mimo-runtime` | Laufzeit-CSI, feste und korrelationsbasierte Gruppen, ZF/RZF, Negativfälle |
+| `dl-mu-mimo-runtime` | Laufzeit-CSI, feste und korrelationsbasierte Gruppen, ZF/RZF, Negativfälle; Scheduler-TxVector mit LDPC bei 40/80/160 MHz, Ablehnung von BCC auf 484 Tönen, GI 1600/3200 ns mit `IDEAL_CSI` |
 | `ul-mu-mimo`, `he-ul-mu-mimo-phy-adapter` | UL-ZF/MMSE-Kern, HE-TB-/Triggeradapter, fehlende und nicht gleichzeitige Nutzer |
 | `he-effective-sinr-mapping` | BER-Formen, Inverse, AWGN-Parität von 22 MCS-/Codierungspaaren, SU/MU-Anwendung |
 | `sionna-mimo-csi-feedback` | Givens-Feedback, Quantisierung, CSI-Zeitachse |
@@ -2754,11 +2774,9 @@ stehen im Protokoll, Abschnitt 7.20.
   MMSE-Precoder.
 - Die Leistungsnorm ist eine Summenleistung je Subcarrier; eine Grenze je
   Sendeantenne gibt es nicht.
-- Der MU-TxVector verwendet BCC und MCS 0–9. 802.11ax verlangt für RUs mit mehr
-  als 242 Tönen LDPC; MU bei 40, 80 und 160 MHz ist daher nicht
-  standardkonform.
-- Im `IDEAL_CSI`-Pfad ist das Guard-Intervall fest 800 ns, unabhängig von
-  `HeConfiguration`.
+- ns-3.40 führt im TxVector ein LDPC-Kennzeichen für alle Nutzer; eine
+  gemischte Codierung je Nutzer (HE-SIG-B erlaubt sie) ist nicht darstellbar.
+  Eine Gruppe verwendet deshalb LDPC nur, wenn alle Mitglieder es unterstützen.
 - `IDEAL_CSI` ist Genie-Ratenwahl mit Kenntnis von Kanal, Empfangsgewinn und
   Fehlermodell der Station.
 - Der SU-Fallback des Schedulers verwendet MRT mit perfekter aktueller CSI,
@@ -2790,8 +2808,11 @@ stehen im Protokoll, Abschnitt 7.20.
 **Vergleichbarkeit der Performanzbeispiele**
 
 - Das MU-Performanzbeispiel verwendet standardmäßig adaptive Gruppen mit
-  `IDEAL_CSI`-Raten und BCC; das SU-Performanzbeispiel verwendet Minstrel und
-  LDPC. Durchsatzunterschiede enthalten deshalb Ratenwahl- und
+  `IDEAL_CSI`-Raten; das SU-Performanzbeispiel verwendet Minstrel. Die Option
+  `ldpc` gilt im MU-Beispiel für SU und MU (Standard `false`, im SU-Beispiel
+  `true`); `config.txt` nennt `suCoding` und `muCoding`. Ohne LDPC fällt MU
+  oberhalb von 20 MHz vollständig auf SU zurück. Durchsatzunterschiede
+  enthalten deshalb Ratenwahleffekte und, bei ungleicher `ldpc`-Einstellung,
   Codierungseffekte zusätzlich zum räumlichen Multiplexing.
 - Die dokumentierten Läufe sind Einzel-Seed-Läufe mit statischen Positionen.
 

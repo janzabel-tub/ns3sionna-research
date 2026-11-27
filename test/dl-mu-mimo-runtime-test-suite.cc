@@ -1,11 +1,34 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 
+#include "ns3/boolean.h"
+#include "ns3/constant-position-mobility-model.h"
 #include "ns3/dl-mu-mimo-runtime.h"
+#include "ns3/double.h"
+#include "ns3/he-configuration.h"
+#include "ns3/mobility-helper.h"
+#include "ns3/multi-model-spectrum-channel.h"
+#include "ns3/node-container.h"
 #include "ns3/packet.h"
+#include "ns3/propagation-delay-model.h"
+#include "ns3/propagation-loss-model.h"
+#include "ns3/rng-seed-manager.h"
+#include "ns3/simulator.h"
+#include "ns3/sionna-helper.h"
+#include "ns3/sionna-mimo-helper.h"
 #include "ns3/sionna-spectrum-propagation-loss-model.h"
+#include "ns3/spectrum-wifi-helper.h"
+#include "ns3/ssid.h"
+#include "ns3/string.h"
 #include "ns3/test.h"
+#include "ns3/uinteger.h"
+#include "ns3/wifi-helper.h"
 #include "ns3/wifi-mac-header.h"
+#include "ns3/wifi-mac-helper.h"
+#include "ns3/wifi-mac.h"
+#include "ns3/wifi-net-device.h"
 #include "ns3/wifi-psdu.h"
+
+#include <set>
 
 using namespace ns3;
 
@@ -534,6 +557,224 @@ class DlMuMimoRuntimeFixedTransmissionTest : public TestCase
     }
 };
 
+// Phase 6.2: coding and guard interval of the HE MU TxVector that the Sionna
+// downlink scheduler builds with IDEAL_CSI rates. Fixed flat CFR, AP with two
+// antennas, two one-antenna STAs with orthogonal channels, 60 dB path loss.
+class DlMuMimoSchedulerTxVectorTest : public TestCase
+{
+  public:
+    DlMuMimoSchedulerTxVectorTest()
+        : TestCase("HE MU TxVector coding and guard interval in the IDEAL_CSI scheduler")
+    {
+    }
+
+  private:
+    struct Observation
+    {
+        bool mu{false};
+        WifiTxVector tx;
+        std::set<std::string> outcomes;
+
+        void OnTx(WifiConstPsduMap, WifiTxVector txVector, double)
+        {
+            if (!mu && txVector.GetPreambleType() == WIFI_PREAMBLE_HE_MU)
+            {
+                mu = true;
+                tx = txVector;
+                Simulator::Stop();
+            }
+        }
+
+        void OnDecision(const SionnaMimoDownlinkDecision& decision)
+        {
+            outcomes.insert(decision.outcome);
+            if (decision.outcome == "bcc_ru_not_allowed")
+            {
+                Simulator::Stop();
+            }
+        }
+    };
+
+    static MultiUserChannelSnapshot Snapshot(Time t, uint32_t grid, uint32_t apNodeId,
+                                             const std::vector<uint32_t>& staNodeIds)
+    {
+        MultiUserChannelSnapshot snapshot{t, MultiUserChannelDirection::DOWNLINK, {}};
+        for (uint32_t id = 1; id <= 2; ++id)
+        {
+            MimoChannelMatrix channel(grid, 1, 2);
+            std::vector<int> frequencies(grid);
+            for (uint32_t k = 0; k < grid; ++k)
+            {
+                channel.Set(k, 0, 0, {1.0, 0.0});
+                channel.Set(k, 0, 1, {id == 1 ? 1.0 : -1.0, 0.0});
+                frequencies[k] = k;
+            }
+            snapshot.users.push_back({id, apNodeId, staNodeIds.at(id - 1),
+                                      MultiUserChannelDirection::DOWNLINK, t,
+                                      {1, 1, 0.5, 0.5, "iso", "V"}, std::move(frequencies),
+                                      60.0, std::move(channel)});
+        }
+        return snapshot;
+    }
+
+    static void SendBurst(Ptr<WifiNetDevice> ap, Mac48Address first, Mac48Address second)
+    {
+        ap->Send(Create<Packet>(1200), first, 0x0800);
+        ap->Send(Create<Packet>(1200), second, 0x0800);
+        Simulator::Schedule(MicroSeconds(100), &SendBurst, ap, first, second);
+    }
+
+    Observation Run(uint16_t width, bool ldpc, uint16_t guardIntervalNs)
+    {
+        RngSeedManager::SetSeed(1);
+        RngSeedManager::SetRun(1);
+        // The PSD grid spans the channel plus one guard band of equal width on each side.
+        const uint32_t grid = static_cast<uint32_t>(3 * width * 1e6 / 78125.0);
+        const std::map<uint16_t, uint16_t> channelNumbers{{20, 36}, {40, 38}, {80, 42}, {160, 50}};
+
+        NodeContainer nodes;
+        nodes.Create(3);
+        MobilityHelper mobility;
+        mobility.SetMobilityModel("ns3::ConstantPositionMobilityModel");
+        mobility.Install(nodes);
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+            nodes.Get(i)->GetObject<MobilityModel>()->SetPosition(Vector(i + 1.0, 0, 0));
+        }
+        const uint32_t apId = nodes.Get(0)->GetId();
+        const std::vector<uint32_t> staIds{nodes.Get(1)->GetId(), nodes.Get(2)->GetId()};
+
+        auto channel = CreateObject<MultiModelSpectrumChannel>();
+        auto loss = CreateObject<MatrixPropagationLossModel>();
+        loss->SetDefaultLoss(60);
+        channel->AddPropagationLossModel(loss);
+        channel->SetPropagationDelayModel(CreateObject<ConstantSpeedPropagationDelayModel>());
+        auto model = CreateObject<SionnaSpectrumPropagationLossModel>();
+        const auto initial = Snapshot(Seconds(0), grid, apId, staIds);
+        model->SetFixedChannelMatrix(initial.users.front().channel, 60.0);
+        model->SetPrecodingMatrix(
+            MimoPrecodingMatrix::MaximumRatioTransmission(initial.users.front().channel));
+        channel->AddSpectrumPropagationLossModel(model);
+
+        SionnaMimoConfiguration configuration;
+        configuration.effectiveSinrModel = SionnaMimoEffectiveSinrModel::EESM;
+        configuration.mode = SionnaMimoMode::MU_MIMO;
+        configuration.txArray.numColumns = 2;
+        configuration.numTxAntennas = 2;
+        configuration.rxArray.numColumns = 1;
+        configuration.numRxAntennas = 1;
+        configuration.maxNss = 1;
+        configuration.receiverNoiseFigureDb = 7;
+        for (uint8_t mcs = 0; mcs < 12; ++mcs)
+        {
+            configuration.eesmBetaLinear.emplace(mcs, 2.0);
+        }
+        DlMuMimoRuntimeConfiguration runtime;
+        runtime.groupingMode = DlMuMimoGroupingMode::FIXED;
+        runtime.requestedUserIds = {1, 2};
+        runtime.precoder = DlMuMimoRuntimePrecoder::ZERO_FORCING;
+        configuration.dlMu = runtime;
+
+        SionnaHelper sionna("", "inproc://dl-mu-mimo-scheduler-test");
+        SpectrumWifiPhyHelper apPhy;
+        SpectrumWifiPhyHelper staPhy;
+        SionnaMimoHelper(configuration).ApplyForHeMcs(5, sionna, apPhy, staPhy, model);
+        for (auto* phy : {&apPhy, &staPhy})
+        {
+            phy->SetChannel(channel);
+            phy->SetErrorRateModel("ns3::TableBasedErrorRateModel");
+            phy->Set("ChannelSettings",
+                     StringValue("{" + std::to_string(channelNumbers.at(width)) + ", " +
+                                 std::to_string(width) + ", BAND_5GHZ, 0}"));
+            phy->Set("TxPowerStart", DoubleValue(0));
+            phy->Set("TxPowerEnd", DoubleValue(0));
+        }
+
+        WifiHelper wifi;
+        wifi.SetStandard(WIFI_STANDARD_80211ax);
+        wifi.ConfigHeOptions("GuardInterval", TimeValue(NanoSeconds(guardIntervalNs)));
+        wifi.ConfigHtOptions("LdpcSupported", BooleanValue(ldpc));
+        wifi.SetRemoteStationManager("ns3::ConstantRateWifiManager", "DataMode",
+                                     StringValue("HeMcs5"), "ControlMode",
+                                     StringValue("OfdmRate24Mbps"));
+        WifiMacHelper mac;
+        const Ssid ssid("dl-mu-mimo-scheduler-test");
+        mac.SetType("ns3::StaWifiMac", "Ssid", SsidValue(ssid), "ActiveProbing", BooleanValue(false));
+        NodeContainer stas(nodes.Get(1), nodes.Get(2));
+        auto staDevices = wifi.Install(staPhy, mac, stas);
+        mac.SetType("ns3::ApWifiMac", "Ssid", SsidValue(ssid));
+        auto apDevices = wifi.Install(apPhy, mac, nodes.Get(0));
+        for (auto devices : {staDevices, apDevices})
+        {
+            for (uint32_t i = 0; i < devices.GetN(); ++i)
+            {
+                auto deviceMac = DynamicCast<WifiNetDevice>(devices.Get(i))->GetMac();
+                deviceMac->SetAttribute("BE_MaxAmsduSize", UintegerValue(0));
+                deviceMac->SetAttribute("BE_MaxAmpduSize", UintegerValue(0));
+                deviceMac->SetAttribute("BE_BlockAckThreshold", UintegerValue(1));
+            }
+        }
+
+        Observation observation;
+        auto apDevice = DynamicCast<WifiNetDevice>(apDevices.Get(0));
+        const auto provider = [grid, apId, staIds](Time t) { return Snapshot(t, grid, apId, staIds); };
+        SionnaMimoHelper(configuration)
+            .InstallDownlink(apDevice,
+                             {{1, DynamicCast<WifiNetDevice>(staDevices.Get(0))},
+                              {2, DynamicCast<WifiNetDevice>(staDevices.Get(1))}},
+                             model,
+                             provider,
+                             SionnaMimoDownlinkScheduling::MU,
+                             [&observation](const SionnaMimoDownlinkDecision& decision) {
+                                 observation.OnDecision(decision);
+                             },
+                             SionnaMimoDownlinkRateControl::IDEAL_CSI);
+        apDevice->GetPhy()->TraceConnectWithoutContext(
+            "PhyTxPsduBegin", MakeCallback(&Observation::OnTx, &observation));
+        Simulator::Schedule(Seconds(0.5), &SendBurst, apDevice,
+                            Mac48Address::ConvertFrom(staDevices.Get(0)->GetAddress()),
+                            Mac48Address::ConvertFrom(staDevices.Get(1)->GetAddress()));
+        Simulator::Stop(Seconds(1.5));
+        Simulator::Run();
+        Simulator::Destroy();
+        return observation;
+    }
+
+    void DoRun() override
+    {
+        for (uint16_t width : {40, 80, 160})
+        {
+            const auto ldpc = Run(width, true, 800);
+            NS_TEST_ASSERT_MSG_EQ(ldpc.mu, true, "no HE MU PPDU at " << width << " MHz with LDPC");
+            NS_TEST_ASSERT_MSG_EQ(ldpc.tx.IsLdpc(), true, "MU TxVector is not LDPC at " << width << " MHz");
+            NS_TEST_ASSERT_MSG_EQ(ldpc.tx.GetChannelWidth(), width, "MU TxVector width");
+            NS_TEST_ASSERT_MSG_EQ(ldpc.tx.GetGuardInterval(), 800, "MU TxVector guard interval");
+            for (const auto& [staId, info] : ldpc.tx.GetHeMuUserInfoMap())
+            {
+                NS_TEST_ASSERT_MSG_LT_OR_EQ(info.mcs, 11, "LDPC MU MCS above 11");
+            }
+        }
+
+        const auto bcc = Run(40, false, 800);
+        NS_TEST_ASSERT_MSG_EQ(bcc.mu, false, "a BCC group on a 484-tone RU was transmitted");
+        NS_TEST_ASSERT_MSG_EQ(bcc.outcomes.count("bcc_ru_not_allowed"), 1,
+                              "a BCC group on a 484-tone RU was not refused as bcc_ru_not_allowed");
+
+        for (uint16_t guardIntervalNs : {1600, 3200})
+        {
+            const auto gi = Run(20, false, guardIntervalNs);
+            NS_TEST_ASSERT_MSG_EQ(gi.mu, true, "no HE MU PPDU with " << guardIntervalNs << " ns GI");
+            NS_TEST_ASSERT_MSG_EQ(gi.tx.GetGuardInterval(), guardIntervalNs,
+                                  "IDEAL_CSI MU TxVector ignored the HeConfiguration guard interval");
+            NS_TEST_ASSERT_MSG_EQ(gi.tx.IsLdpc(), false, "MU TxVector uses LDPC without support");
+            for (const auto& [staId, info] : gi.tx.GetHeMuUserInfoMap())
+            {
+                NS_TEST_ASSERT_MSG_LT_OR_EQ(info.mcs, 9, "BCC MU MCS above 9");
+            }
+        }
+    }
+};
+
 class DlMuMimoRuntimeTestSuite : public TestSuite
 {
   public:
@@ -543,6 +784,7 @@ class DlMuMimoRuntimeTestSuite : public TestSuite
         AddTestCase(new DlMuMimoRuntimeSelectionTest, TestCase::QUICK);
         AddTestCase(new DlMuMimoRuntimeRejectionTest, TestCase::QUICK);
         AddTestCase(new DlMuMimoRuntimeFixedTransmissionTest, TestCase::QUICK);
+        AddTestCase(new DlMuMimoSchedulerTxVectorTest, TestCase::QUICK);
     }
 };
 

@@ -1298,7 +1298,10 @@ RunSimulation(  const std::string environment,
                ? "one per STA; actual eligible group of 2..N on full-band RU" : "one per STA; strict configured group on full-band RU")
            << "\nrzfAlpha=" << g_options.rzfAlpha
            << "\ncsi=current query with configured propagation-cache coherence"
-           << "\nmuCoding=BCC\nmaxHeMcs=9\nmuGuardIntervalNs=800"
+           << "\nsuCoding=" << (g_options.ldpc ? "LDPC" : "BCC")
+           << "\nmuCoding=" << (g_options.ldpc ? "LDPC" : channel_width > 20
+               ? "BCC; MU refused above 242 tones (bcc_ru_not_allowed)" : "BCC")
+           << "\nmaxHeMcs=" << (g_options.ldpc ? 11 : 9) << "\nmuGuardIntervalNs=800"
            << "\nreversePath=" << g_options.reversePath
            << "\nstaDataMode=" << (reciprocalHe ? "MinstrelHt HE MCS 0--9 NSS 1" : "OfdmRate24Mbps")
            << "\nstaUplinkModel=" << (reciprocalHe
@@ -1447,7 +1450,8 @@ main(int argc, char* argv[])
     addString("muRateControl", "ideal-csi MU rates or station-manager legacy rates", g_options.muRateControl);
     cmd.AddValue("rzfAlpha", "Required positive regularization when precoding=rzf", g_options.rzfAlpha);
     cmd.AddValue("noiseFigureDb", "Matching PHY/MIMO noise figure", g_options.noiseFigureDb);
-    cmd.AddValue("ldpc", "Advertise LDPC for SU; native MU scheduler uses BCC, MCS 0--9", g_options.ldpc);
+    cmd.AddValue("ldpc", "Advertise LDPC on AP and STAs for SU and MU; needed for HE-MCS 10/11 "
+                 "and for MU above 20 MHz", g_options.ldpc);
     addString("apPosition", "Optional AP x,y,z; otherwise scene default", g_options.apPosition);
     addString("staPositions", "Optional x,y,z;x,y,z; requires one entry per STA and one station count", g_options.staPositions);
     cmd.AddValue("simulationTimeSeconds", "Simulation end time", g_options.simulationTimeSeconds);
@@ -1469,8 +1473,11 @@ main(int argc, char* argv[])
         Require(minStas >= 1 && minStas <= maxStas && maxStas <= 8,
                 "station counts must satisfy 1 <= sim_min_stas <= sim_max_stas <= 8");
         Require(rateAdaptation == "fixed" || rateAdaptation == "minstrel", "rateAdaptation must be fixed or minstrel");
-        Require(mcs <= 9 && seed > 0 && g_options.run > 0 && dataRate > 0,
-                "native MU BCC requires MCS 0--9; seed, RNG run and data rate must be positive");
+        Require(mcs <= (g_options.ldpc ? 11 : 9) && seed > 0 && g_options.run > 0 && dataRate > 0,
+                "BCC allows HE-MCS 0--9 (LDPC 0--11); seed, RNG run and data rate must be positive");
+        if (!g_options.ldpc && g_options.channelWidthMhz > 20)
+            std::cerr << "warning: ldpc=false above 20 MHz; every MU group falls back to SU "
+                         "(bcc_ru_not_allowed)" << std::endl;
         Require(g_options.muGrouping == "fixed" || g_options.muGrouping == "adaptive",
                 "muGrouping must be fixed or adaptive");
         Require(g_options.muRateControl == "ideal-csi" || g_options.muRateControl == "station-manager",

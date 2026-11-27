@@ -38,7 +38,7 @@ NOISE_FIGURE_DB=${NOISE_FIGURE_DB:-7}
 RATE_ADAPTATION=${RATE_ADAPTATION:-minstrel} # AP rate policy.
 REVERSE_PATH=${REVERSE_PATH:-reciprocal-he} # reciprocal-he or legacy24; STA uplink policy.
 MCS=${MCS:-9} # Fixed-mode HE MCS 0--9. Native MU scheduler uses BCC.
-LDPC=${LDPC:-false} # Optional SU support; MU remains BCC.
+LDPC=${LDPC:-false} # LDPC for SU and MU; needed for HE-MCS 10/11 and MU above 20 MHz.
 
 # Live Sionna channel and optional local server ownership.
 MODE=${MODE:-2}

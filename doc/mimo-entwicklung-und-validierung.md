@@ -1978,3 +1978,24 @@ liefen nicht, weil nur das Beispiel und seine Referenz geändert sind. Das PDF
 wurde erstmals mit pandoc und xelatex erzeugt
 (`-f markdown+tex_math_single_backslash`); die bisherigen PDFs waren
 Matplotlib-Renderings ohne Formelsatz.
+
+### 7.21 Teilphase 6.2: standardkonformer MU-TxVector
+
+Stand 27. November 2026. Der Scheduler setzt im HE-MU-TxVector das
+Guard-Intervall aus `HeConfiguration` (bisher im `IDEAL_CSI`-Pfad fest 800 ns)
+und LDPC, wenn AP und alle Gruppenmitglieder es unterstützen; dann sucht
+`IDEAL_CSI` über HE-MCS 0–11. BCC bleibt auf HE-MCS 0–9 und die 242-Ton-RU
+beschränkt. Auf größeren RUs sind Stationen ohne LDPC keine Kandidaten
+(`bcc_ru_not_allowed`), und mit weniger als zwei Kandidaten sendet der AP SU.
+Im MU-Performanzbeispiel steuert `ldpc` SU und MU; `config.txt` nennt
+`suCoding`, `muCoding` und `maxHeMcs`, fester MCS bis 11 ist mit LDPC erlaubt,
+und ohne LDPC oberhalb von 20 MHz erscheint eine Warnung.
+
+Neuer Testfall in `dl-mu-mimo-runtime`: echter AP mit zwei Antennen und zwei
+Stationen, feste flache CFR, 60 dB, `IDEAL_CSI`, ZF. Die erste HE-MU-PPDU ist
+bei 40, 80 und 160 MHz LDPC mit MCS ≤ 11, bei 40 MHz ohne LDPC wird keine
+MU-PPDU gesendet und das Ergebnis `bcc_ru_not_allowed` gemeldet, bei 20 MHz
+übernimmt der TxVector 1600 und 3200 ns GI mit BCC und MCS ≤ 9. Die Suite
+bestand mit vier Fällen in 0,4 s. Die Bytegleichheit der MU-Referenz bei BCC
+und 800 ns prüft der gemeinsame Abschlusslauf (Abschnitt 7.25).
+
