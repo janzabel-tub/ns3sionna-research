@@ -13,7 +13,7 @@ stehen nicht mehr hier, sondern in den folgenden Dokumenten:
 - [Phase-5-Messvertrag](doc/phase5-messvertrag.md): Kalibrier-, Studien-,
   Cache-/IPC- und Reproduzierbarkeitswerkzeuge (der frühere Abschnitt 5.19).
 - [MU-MIMO-Verbesserungsplan](doc/mu-mimo-improvement-plan-2026-11-19.md):
-  Phase 6; Teilphase 6.1 ist abgeschlossen.
+  Phase 6; die Teilphasen 6.1 bis 6.5 sind abgeschlossen.
 
 ## 1. Ziel, Abgrenzung und aktueller Stand
 
@@ -119,7 +119,7 @@ Small-Scale-Fading und der skalare Wideband-Verlust bestimmt die Referenz-SNR.
 | 4 | MU-MIMO: Snapshot, festes/ZF/RZF-Precoding, HE-DL-MU-PHY, Laufzeit-CSI, Downlink-Scheduler, UL-Kern und HE-TB-Adapter | im dokumentierten Umfang abgeschlossen; UL ohne Trigger-Scheduler |
 | 5 | Kalibrierpilot, Kanal- und Cachestudien, R1–R6 Reproduzierbarkeit und Backends | im dokumentierten Umfang abgeschlossen |
 | nach 5 | allgemeine BER-Abbildung (5.20), reziproker HE-Rückkanal (5.21), adaptive MU-Gruppierung und ideale MU-Raten (5.22), HE-Kanäle bis 160 MHz, UDP-Transport | implementiert |
-| 6 | MU-MIMO-Realismus und faire SU/MU-Vergleiche | 6.1 abgeschlossen; 6.2–6.9 geplant, siehe Verbesserungsplan |
+| 6 | MU-MIMO-Realismus und faire SU/MU-Vergleiche | 6.1–6.5 abgeschlossen; 6.6–6.9 geplant, siehe Verbesserungsplan |
 
 Abnahmekriterien und Belege je Unterphase stehen im
 [Protokoll](doc/mimo-entwicklung-und-validierung.md).
@@ -1440,7 +1440,16 @@ durch Unterphase 4.3 nicht geändert.
 ### 5.15 HE-Downlink-MU-Spectrumintegration der Unterphase 4.4
 
 `SetDlMuMimoState` übernimmt einen wertbasierten Downlink-Snapshot und dessen
-gemeinsamen Precoder. Vor der atomaren Installation werden numerische
+gemeinsamen Precoder. Der Adapter hält diesen Zustand je Sender-Node-ID: Eine
+Installation ersetzt nur den Zustand ihres AP, sodass mehrere APs auf einem
+Kanal unabhängige MU-Gruppen führen. Ebenso gilt
+`SetDownlinkTransmissionSnapshot` je Sender, und der HE-SU-Precoder lässt sich
+mit `SetPrecodingMatrix(txNodeId, W)` je Sender setzen. Der Aufruf ohne Node-ID
+setzt einen Standardprecoder für alle Sender ohne eigenen; `Clear…()` ohne
+Node-ID entfernt Standardprecoder, alle Snapshots beziehungsweise alle
+MU-Zustände, die Varianten mit Node-ID nur den des Senders. Bei der Berechnung
+einer Empfangs-PSD sucht der Adapter MU-Zustand, Übertragungskanal und
+SU-Precoder des tatsächlichen Senders der PPDU. Vor der atomaren Installation werden numerische
 Dimensionen, Zeit-/Nutzerordnung und Precoder geprüft. Zusätzlich müssen ein
 gemeinsamer Sender, eindeutige Empfänger ohne Selbstverbindung und endliche
 Widebandverluste vorliegen. Diese Installationsprüfung ersetzt nicht die
@@ -2137,8 +2146,19 @@ wählt der Scheduler den Precoder für die tatsächlich gesendeten Nutzer erneut
 aus dem CSI-Snapshot zum Zeitpunkt $t_\mathrm{csi}$ und installiert ihn
 zusammen mit dem getrennten Übertragungssnapshot zum Zeitpunkt
 $t_\mathrm{tx}$ im Adapter. Bei einer HE-SU-PPDU an eine gebundene Station
-installiert er den Übertragungssnapshot und MRT aus dem *aktuellen* Kanal,
-unabhängig von der CSI-Zeitkonfiguration.
+installiert er den Übertragungssnapshot zum Zeitpunkt $t_\mathrm{tx}$ und, als
+Precoder dieses AP, MRT aus dem CSI-Snapshot zum Zeitpunkt $t_\mathrm{csi}$
+wie bei MU. Der Empfang wird auf dem Übertragungskanal bewertet. Für den
+Kanal $h(t)=[1, e^{j2\pi f t}]$ und eine Verzögerung $d=t_\mathrm{tx}-t_\mathrm{csi}$
+ergibt das die SINR
+
+\[
+  \gamma = \frac{\lvert h(t_\mathrm{tx})\,h(t_\mathrm{csi})^H\rvert^2}
+                {\lVert h(t_\mathrm{csi})\rVert^2}\,\rho
+          = 2\cos^2(\pi f d)\,\rho
+\]
+
+statt $2\rho$ bei aktueller CSI.
 
 **Ratenlernen.** Mit `IDEAL_CSI` schließt `ns-3.40-external-mu-rate.patch`
 die Rückmeldungen von MU-Daten pro Station aus der Minstrel-Statistik aus; die
@@ -2693,14 +2713,14 @@ Verdrahtung (konstantes Spectrummodell vor dem Adapter) empfing die PHY in allen
 
 Datierte Läufe, Messwerte und Abnahmebelege stehen im
 [Entwicklungs- und Validierungsprotokoll](doc/mimo-entwicklung-und-validierung.md)
-(Abschnitte 7.1–7.20). Hier steht der dauerhaft gültige Prüfumfang.
+(Abschnitte 7.1–7.25). Hier steht der dauerhaft gültige Prüfumfang.
 
 | Suite oder Prüfung | Inhalt |
 | --- | --- |
-| `sionna` | Datenvertrag, Cache, Standard-Snapshotprovider, SU-Adapter, MMSE und Precoding; echte HE-SU- und HE-DL-MU-Empfänge über `MultiModelSpectrumChannel` einschließlich korreliertem Fehlerfall und Mithörer |
+| `sionna` | Datenvertrag, Cache, Standard-Snapshotprovider, SU-Adapter, MMSE und Precoding; zwei APs mit unabhängigen MU-Zuständen und Kanälen auf einem Kanal; echte HE-SU- und HE-DL-MU-Empfänge über `MultiModelSpectrumChannel` einschließlich korreliertem Fehlerfall und Mithörer |
 | `dl-mu-mimo-ru` | DL-MU-Kern: RU-Gruppenleistung, relative Gewichte, Tonauswahl, Invarianz außerhalb der RU |
 | `he-dl-mu-spectrum-ru` | belegte RU-Töne, Präambelraster 312,5/78,125 kHz, Mithörer und fremder AP |
-| `dl-mu-mimo-runtime` | Laufzeit-CSI, feste und korrelationsbasierte Gruppen, ZF/RZF, Negativfälle; Scheduler-TxVector mit LDPC bei 40/80/160 MHz, Ablehnung von BCC auf 484 Tönen, GI 1600/3200 ns mit `IDEAL_CSI`; TypeId, Attribute, Zähler und `Decision`-Trace des Schedulers |
+| `dl-mu-mimo-runtime` | Laufzeit-CSI, feste und korrelationsbasierte Gruppen, ZF/RZF, Negativfälle; Scheduler-TxVector mit LDPC bei 40/80/160 MHz, Ablehnung von BCC auf 484 Tönen, GI 1600/3200 ns mit `IDEAL_CSI`; TypeId, Attribute, Zähler und `Decision`-Trace des Schedulers; LDPC-Codierung nach `ResetTxVector()`; SU-Fallback-MRT mit gealterter CSI gleich $2\rho\cos^2(\pi f d)$ |
 | `ul-mu-mimo`, `he-ul-mu-mimo-phy-adapter` | UL-ZF/MMSE-Kern, HE-TB-/Triggeradapter, fehlende und nicht gleichzeitige Nutzer |
 | `he-effective-sinr-mapping` | BER-Formen, Inverse, AWGN-Parität von 22 MCS-/Codierungspaaren, SU/MU-Anwendung |
 | `sionna-mimo-csi-feedback` | Givens-Feedback, Quantisierung, CSI-Zeitachse |
@@ -2817,9 +2837,10 @@ stehen im Protokoll, Abschnitt 7.20.
   Gleichleistungsannahme je Sendeantenne statt mit ihrem Strahlmuster.
 - Nicht-HE-Kontrollrahmen und gemeinsame Präambel verwenden das erste
   RX-Antennenpaar beziehungsweise gleiche Leistung je Sendeantenne.
-- Der Spectrumadapter hält genau einen SU-Precoder, einen DL-MU-Zustand und
-  einen Übertragungssnapshot. Je Kanal wird damit ein AP unterstützt; mehrere
-  BSS mit eigenem Precoding sind nicht darstellbar.
+- MU-Zustand, Übertragungssnapshot und SU-Precoder gelten je Sender
+  (Abschnitt 5.15). Das SU-Performanzbeispiel setzt weiterhin den
+  Standardprecoder, der für alle Sender ohne eigenen gilt; mehrere APs mit
+  SU-Precoding brauchen deshalb die Variante mit Node-ID.
 - Der Adapter muss das einzige `SpectrumPropagationLossModel` des Kanals sein
   (Abschnitt 6.8).
 - Die Rauschzahl muss am Adapter und an der PHY identisch sein; ns-3.40 macht
@@ -2857,8 +2878,6 @@ stehen im Protokoll, Abschnitt 7.20.
 - `IDEAL_CSI` und `SionnaIdealRateWifiManager` sind Genie-Ratenwahlen mit
   Kenntnis von Kanal, Empfangsgewinn und Fehlermodell der Station. Der Manager
   bewertet eine feste PSDU-Größe statt der tatsächlichen Aggregation.
-- Der SU-Fallback des Schedulers verwendet MRT mit perfekter aktueller CSI,
-  auch wenn MU gealterte CSI nutzt. Mit gealterter CSI begünstigt das SU.
 - Die geprüften Fälle der PER-Prüfung im MU-Beispiel liegen bei MCS 5 bei
   einer Modell-PER von nahezu 0 oder 1. Den Zwischenbereich zeigen dort nur die
   ungeprüften Fälle mit festem Precoder (Abschnitt 7.1).
@@ -2900,12 +2919,14 @@ stehen im Protokoll, Abschnitt 7.20.
 
 Die oben genannten Grenzen mit dem größten Einfluss auf MU-Ergebnisse sind im
 [Verbesserungsplan](doc/mu-mimo-improvement-plan-2026-11-19.md) als Phase 6
-eingeplant. Teilphase 6.1, die Korrektur des MU-Beispiels und die automatische
-Konsistenzprüfung von Modell- und PHY-PER, ist abgeschlossen (Abschnitt 7.1).
-Offen sind: standardkonformer und vergleichbarer MU-TxVector, gleiche
-Ratenwahlklasse für SU und MU, Scheduler als ns-3-Objekt mit
-Standardprovider, senderbezogener Adapterzustand, quantisierte MU-Rückmeldung,
-Sounding-Overhead mit gealterter CSI und ein SNR-basierter MMSE-Precoder.
+eingeplant. Abgeschlossen sind 6.1 (PHY-Wirkung des MU-Beispiels und
+PER-Konsistenzprüfung, Abschnitt 7.1), 6.2 (standardkonformer MU-TxVector),
+6.3 (Scheduler als ns-3-Objekt mit Standardprovider), 6.4 (gleiche
+Ratenwahlklasse für SU und MU, Abschnitt 5.24) und 6.5 (senderbezogener
+Adapterzustand, SU-Fallback mit CSI zu $t_\mathrm{csi}$), dazu der
+Codierungspatch für HE-Empfänger (Abschnitt 5.23). Offen sind quantisierte
+MU-Rückmeldung, Sounding-Overhead mit gealterter CSI, ein SNR-basierter
+MMSE-Precoder und das Phasenbeispiel 6.9.
 UL-MU im Simulationsablauf, Mehrantennen-Stationen im MU-Betrieb und EHT
 bleiben danach offen.
 

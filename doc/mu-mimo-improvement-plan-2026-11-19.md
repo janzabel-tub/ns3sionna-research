@@ -57,10 +57,10 @@ These follow the workspace `README.md`:
 | # | Subphase | Size | Depends on |
 | --- | --- | --- | --- |
 | 6.1 | MU example: make the PHY effect real and check it automatically (done 27 Nov 2026) | S | – |
-| 6.2 | Standard-compliant, comparable MU TxVector | S | 6.1 |
-| 6.3 | Scheduler as ns-3 object, shared rate scoring, stock snapshot provider | M | 6.2 |
-| 6.4 | Same rate-selection class for SU and MU | M | 6.3 |
-| 6.5 | Per-transmitter adapter state, consistent CSI for the SU fallback | M | 6.3 |
+| 6.2 | Standard-compliant, comparable MU TxVector (done 27 Nov 2026) | S | 6.1 |
+| 6.3 | Scheduler as ns-3 object, shared rate scoring, stock snapshot provider (done 27 Nov 2026) | M | 6.2 |
+| 6.4 | Same rate-selection class for SU and MU (done 27 Nov 2026) | M | 6.3 |
+| 6.5 | Per-transmitter adapter state, consistent CSI for the SU fallback (done 27 Nov 2026) | M | 6.3 |
 | 6.6 | Quantized MU feedback | L | 6.5 |
 | 6.7 | Sounding airtime and sounding-driven CSI age | L | 6.6 |
 | 6.8 | SNR-aware MMSE precoder | S | 6.3 |
@@ -114,6 +114,9 @@ docs.
 
 ### 6.2 Standard-compliant, comparable MU TxVector
 
+**Status.** Done on 27 November 2026; protocol 7.21. LDPC only takes effect
+at the receiver with the ns-3.40 coding patch from protocol 7.23.
+
 **Problem.** The MU TxVector is always BCC with MCS 0–9. 802.11ax requires LDPC
 for RUs larger than 242 tones, so MU at 40/80/160 MHz is non-compliant. The
 SU monolith defaults to LDPC, so SU and MU differ in coding. In the
@@ -141,6 +144,10 @@ SU monolith defaults to LDPC, so SU and MU differ in coding. In the
 `examples/performance-sionna-mumimo-monolith.cc`, docs.
 
 ### 6.3 Scheduler as ns-3 object, shared rate scoring, stock snapshot provider
+
+**Status.** Done on 27 November 2026; protocol 7.22 and 7.25. The "fixed-CFR"
+monolith check ran as short live runs on ai1 (the monolith has no fixed-CFR
+mode), compared byte-wise for MAC/PHY CSVs and within GPU noise for SINR.
 
 **Problem.** The scheduler is a ~700-line class in an anonymous namespace of
 the helper file, without its own TypeId, attributes or traces. Every
@@ -173,6 +180,9 @@ hardcodes the RX array identity again.
 
 ### 6.4 Same rate-selection class for SU and MU
 
+**Status.** Done on 27 November 2026; protocol 7.24 and 7.25. The PER check
+exposed the ns-3.40 receiver coding defect (protocol 7.23).
+
 **Problem.** MU defaults to genie rate selection, while SU uses Minstrel, which
 the protocol (7.19) shows can lose more than 100 % against the best fixed
 rate. The SU vs MU gain therefore mixes rate control with spatial
@@ -202,6 +212,8 @@ multiplexing.
 tests, docs.
 
 ### 6.5 Per-transmitter adapter state, consistent CSI for the SU fallback
+
+**Status.** Done on 27 November 2026; protocol 7.25.
 
 **Problem.** The spectrum adapter keeps one SU precoder, one DL-MU state and
 one transmission snapshot, so only one AP per channel works (no OBSS). The

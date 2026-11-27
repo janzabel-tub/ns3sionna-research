@@ -881,20 +881,26 @@ SionnaDlMuMimoScheduler::InstallAtTransmissionTime(WifiConstPsduMap psduMap, Wif
             {
                 return;
             }
-            const auto snapshot = m_snapshotProvider(Simulator::Now());
-            const auto user = std::find_if(snapshot.users.begin(),
-                                           snapshot.users.end(),
-                                           [&](const auto& value) {
-                                               return value.userId == binding->userId &&
-                                                      value.txNodeId == m_apDevice->GetNode()->GetId();
-                                           });
-            if (user == snapshot.users.end())
+            // MRT from the CSI at t_csi, as MU uses; the PPDU propagates over
+            // the transmission channel at t_tx (identical for current CSI).
+            const Time now = Simulator::Now();
+            const Time csiTime = m_runtimeConfiguration.timing.ResolveCsiTimestamp(now);
+            const uint32_t apNodeId = m_apDevice->GetNode()->GetId();
+            const auto snapshot = m_snapshotProvider(now);
+            const auto csiSnapshot = csiTime == now ? snapshot : m_snapshotProvider(csiTime);
+            const auto destination = [&](const MultiUserChannelSnapshot& value) {
+                return std::find_if(value.users.begin(), value.users.end(), [&](const auto& user) {
+                    return user.userId == binding->userId && user.txNodeId == apNodeId;
+                });
+            };
+            const auto user = destination(csiSnapshot);
+            if (user == csiSnapshot.users.end() || destination(snapshot) == snapshot.users.end())
             {
-                Reject("the current SU transmission snapshot has no destination user");
+                Reject("the SU CSI or transmission snapshot has no destination user");
             }
             m_spectrumModel->SetDownlinkTransmissionSnapshot(snapshot);
             m_spectrumModel->SetPrecodingMatrix(
-                MimoPrecodingMatrix::MaximumRatioTransmission(user->channel));
+                apNodeId, MimoPrecodingMatrix::MaximumRatioTransmission(user->channel));
             return;
         }
         if (txVector.GetPreambleType() != WIFI_PREAMBLE_HE_MU || !m_runtime)
@@ -935,7 +941,7 @@ SionnaDlMuMimoScheduler::InstallAtTransmissionTime(WifiConstPsduMap psduMap, Wif
                                   emitted,
                                   bindings,
                                   now);
-        m_spectrumModel->ClearPrecodingMatrix();
+        m_spectrumModel->ClearPrecodingMatrix(m_apDevice->GetNode()->GetId());
         m_runtime->Install(*m_spectrumModel,
                            m_apDevice->GetNode()->GetId(),
                            emitted,

@@ -1947,7 +1947,8 @@ Seed 7):
 | RZF | korr. | gealtert | −4,65 / 6,53 | 0,9994 / 1 | 0,9994 / 1 | −80,81 | 0,02 |
 
 SU-MRT mit gealterter CSI entspricht der aktuellen CSI, weil der SU-Fallback
-perfekte aktuelle CSI verwendet (Modelldokument, Abschnitt 8). Abnahme:
+perfekte aktuelle CSI verwendet (Modelldokument, Abschnitt 8). Seit Teilphase 6.5
+verwendet der SU-Fallback CSI zum Zeitpunkt $t_\mathrm{csi}$ (Abschnitt 7.25). Abnahme:
 
 - Alle 12 geprüften Nutzer liegen im 99-%-Binomialbereich, die 20 ungeprüften
   ebenfalls, zum Beispiel fest/orthogonal/aktuell Nutzer 1 mit 1524 Fehlern
@@ -2084,4 +2085,79 @@ Der erste Lauf dieser PER-Prüfung schlug fehl und führte zur Korrektur in
 Abschnitt 7.23: Ohne den Codierungspatch dekodierte der Empfänger BCC. Ob
 `RATE_CONTROL=minstrel` die bisherigen Ergebnisse bytegleich reproduziert,
 prüft der gemeinsame Abschlusslauf (Abschnitt 7.25).
+
+### 7.25 Teilphase 6.5 und gemeinsamer Abschlusslauf 6.2–6.5
+
+Stand 27. November 2026. Der Spectrumadapter hält MU-Zustand,
+Übertragungssnapshot und HE-SU-Precoder je Sender-Node-ID
+(Modelldokument, Abschnitt 5.15). Die Aufrufe ohne Node-ID bleiben
+gültig: Der Precoder ohne Node-ID ist der Standard für alle Sender ohne
+eigenen, `Set…` von Snapshot und MU-Zustand ersetzt nur den Eintrag des AP
+des Snapshots. Der Scheduler setzt seinen SU-Precoder mit der Node-ID des AP
+und berechnet MRT für den SU-Fallback aus dem CSI-Snapshot zum Zeitpunkt
+$t_\mathrm{csi}$; der Empfang läuft über den Übertragungskanal zum Zeitpunkt
+$t_\mathrm{tx}$. Mit aktueller CSI ist beides identisch.
+
+Neue Tests, auf ai1 bestanden:
+
+- `sionna`: Zwei APs auf einem Kanal. AP A hat eine orthogonale, AP B eine
+  korrelierte Gruppe, installiert in dieser Reihenfolge. A's adressierte
+  Nutzer erhalten die orthogonale, B's die korrelierte SINR; B's Stationen
+  hören A's PPDU mit A's physischem Kanal (Leistungsverhältnis −6,02 dB bei
+  Portgewinnen 0,25 und 1). Vor 6.5 hätte B's Installation A's Zustand und
+  Kanäle ersetzt.
+- `dl-mu-mimo-runtime`: SU-Round-Robin auf $h(t)=[1, e^{j2\pi 25\,\mathrm{Hz}\,t}]$.
+  Mit 2 ms Rückmeldeverzögerung liegt jede adressierte SU-SINR auf
+  $10\log_{10}(2\rho\cos^2(\pi f d)) = 36{,}8687$ dB, ohne Verzögerung auf
+  36,976285 dB, jeweils innerhalb $10^{-6}$ dB.
+
+**Gemeinsamer Abschlusslauf.** Auf ai1 (Kopie `~/ns3sionna-phase6`, ns-3.40,
+`sionna-venv`, H100) bestanden alle Suites des Prüfumfangs: `sionna`,
+`dl-mu-mimo-ru`, `he-dl-mu-spectrum-ru`, `dl-mu-mimo-runtime`, `ul-mu-mimo`,
+`he-ul-mu-mimo-phy-adapter`, `he-effective-sinr-mapping`,
+`sionna-mimo-csi-feedback`, `sionna-ideal-rate`, die fünf SU- und
+Helper-ExampleAsTest-Referenzen bytegleich sowie wegen des Kernpatches die
+ns-3-Suites `wifi-error-rate-models`, `wifi-primary-channels`,
+`wifi-spectrum-wifi-phy`, `wifi-mac-ofdma`, `wifi-phy-mu-mimo`,
+`wifi-devices-tx-duration`, `wifi-phy-ofdma`, `wifi-phy-reception` und
+`wifi-txop`. Die Python-Vertragstests liefen nicht, weil kein Python-Code
+geändert wurde.
+
+`sionna-example-mumimo`: Alle Zeilen mit aktueller CSI sind bytegleich; die
+Prüfungen aus 6.1 bestehen. Die Zeilen mit gealterter CSI ändern sich, weil
+der SU-Fallback jetzt gealterte CSI verwendet: SU-MRT sinkt von 36,98 dB auf
+36,35–36,36 dB. In den MU-Läufen mit gealterter CSI ändern die
+SU-Fallback-PPDUs ihre Ergebnisse und damit den Zufallspfad, etwa ZF/orthogonal
+0,26 auf 0,41 Mbit/s je Airtime-Sekunde. Die Referenz wurde neu erzeugt.
+
+Kurze Performanzläufe (2 s, Verkehr ab 1 s, eigener frischer Sionna-Server je
+Lauf, `RT_FAST`): Zwei Läufe desselben Binärstands sind in acht von elf CSVs
+bytegleich. `computationtime.csv` enthält Rechenzeiten; `mimo_rx_results.csv`
+und `mu_rx_results.csv` weichen durch GPU-Raytracing zwischen Prozessen ab,
+SINR um höchstens 1,2·10⁻⁶ relativ und die numerisch verschwindende
+Inter-User-Interferenz unter 10⁻³⁰. Vergleich vor 6.3 (Stand `6918dee`) und
+nach 6.5:
+
+| Lauf | Bytegleiche CSVs | SINR-CSVs |
+|---|---|---|
+| MU, Standard (adaptiv, `IDEAL_CSI`, Minstrel-SU), 4 STAs | alle außer SINR | SINR ≤ 1,8·10⁻⁶ relativ |
+| MU, `station-manager`/feste Gruppe gegen `RATE_CONTROL=minstrel` | alle außer SINR | SINR ≤ 5,4·10⁻⁷ relativ |
+| SU, Minstrel, LDPC, 2 STAs (beide Stände mit Codierungspatch) | alle außer `mimo_rx_results` | SINR ≤ 1,0·10⁻⁶, PER ≤ 2,6·10⁻⁵ relativ (Wiederholung: 2,7·10⁻⁶) |
+
+Durchsatz, MAC-Ereignisse, Scheduler-Entscheidungen, PPDUs und
+Gruppengrößen sind damit unverändert; die SINR-Abweichungen liegen im
+GPU-Rauschen, die PER-Abweichungen folgen ihm an steilen PER-Kurven. Für den
+SU-Lauf wurde der Codierungspatch auch auf den alten Stand angewandt, weil das
+SU-Beispiel mit Minstrel LDPC verlangt; ohne Patch weichen LDPC-Läufe
+bestimmungsgemäß ab (Abschnitt 7.23). `RATE_CONTROL=ideal` lief für beide
+Beispiele vollständig: MU mit MRT (4 STAs, 44,7 bis 51,6 Mbit/s je Station),
+SU mit SVD und zwei Streams (63,0 und 71,9 Mbit/s). Dabei fiel ein Fehler
+der Teilphase 6.4 auf: Das SU-Beispiel aggregiert Mobilität erst nach den
+Geräten. Beide Beispiele lesen sie jetzt je Rahmen (Commit `75d2deb`).
+
+Umgebung: Lokal war der Build für 6.3 nach einer Neukonfiguration zu langsam
+(8 Kerne, vollständiger Neubau); Builds und Tests liefen deshalb auf ai1 in
+einer eigenen Kopie, die aus dem lokalen Arbeitsbaum synchronisiert wurde.
+Der Arbeitsbaum des Nutzers auf ai1 blieb unberührt; die Apartmentszene wurde
+von dort nur gelesen.
 

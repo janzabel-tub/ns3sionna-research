@@ -58,6 +58,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -4068,6 +4069,249 @@ class HeDlMuMimoSpectrumChannelReceptionTest : public TestCase
     double m_expectedCorrelatedSinr{0.0};
 };
 
+// Phase 6.5: two APs share one channel. Each AP keeps its own HE-DL-MU state and
+// transmission snapshot, so addressed users see their AP's precoder, and an
+// overhearer is attenuated by the physical channel of the actual transmitter.
+class HeDlMuMimoTwoApStateTest : public TestCase
+{
+  public:
+    HeDlMuMimoTwoApStateTest()
+        : TestCase("two APs on one channel keep independent HE-DL-MU states and channels")
+    {
+    }
+
+  private:
+    void MimoRx(uint64_t, uint32_t txNodeId, uint32_t rxNodeId, double sinr, double, uint32_t)
+    {
+        m_sinr[{txNodeId, rxNodeId}].push_back(sinr);
+    }
+
+    // Keep decoded PSDUs away from the unassociated test MACs.
+    void RxOk(Ptr<const WifiPsdu>, RxSignalInfo, WifiTxVector, std::vector<bool>)
+    {
+    }
+
+    void RxError(Ptr<const WifiPsdu>)
+    {
+    }
+
+    void Arrival(uint32_t rxNodeId, bool wifi, uint32_t senderNodeId, double rxPowerDbm, Time)
+    {
+        if (wifi && senderNodeId == m_apIds[0] && m_firstArrivalDbm.count(rxNodeId) == 0)
+        {
+            m_firstArrivalDbm[rxNodeId] = rxPowerDbm;
+        }
+    }
+
+    void DoRun() override
+    {
+        constexpr double noiseFigureDb = 7.0;
+        constexpr double txPowerDbm = -20.0;
+        constexpr uint16_t width = 20;
+        // AP A serves STA-IDs 7, 11; AP B serves 13, 17.
+        const std::array<uint16_t, 4> staIds{7, 11, 13, 17};
+
+        auto channel = CreateObject<MultiModelSpectrumChannel>();
+        auto adapter = CreateObject<SionnaSpectrumPropagationLossModel>();
+        adapter->SetEffectiveSinrModel(SionnaMimoEffectiveSinrModel::EESM);
+        adapter->SetReceiverNoiseFigureDb(noiseFigureDb);
+        adapter->SetEesmBeta(11, 2.0);
+        channel->AddSpectrumPropagationLossModel(adapter);
+
+        NodeContainer apNodes;
+        NodeContainer staNodes;
+        apNodes.Create(2);
+        staNodes.Create(4);
+        for (auto nodes : {apNodes, staNodes})
+        {
+            for (uint32_t i = 0; i < nodes.GetN(); ++i)
+            {
+                nodes.Get(i)->AggregateObject(CreateObject<ConstantPositionMobilityModel>());
+            }
+        }
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            apNodes.Get(i)->GetObject<MobilityModel>()->SetPosition({0.0, 10.0 * i, 0.0});
+            m_apIds[i] = apNodes.Get(i)->GetId();
+        }
+        for (uint32_t i = 0; i < 4; ++i)
+        {
+            staNodes.Get(i)->GetObject<MobilityModel>()->SetPosition({double(i + 1), 0.0, 0.0});
+            m_staIds[i] = staNodes.Get(i)->GetId();
+        }
+
+        SpectrumWifiPhyHelper apPhyHelper;
+        apPhyHelper.SetChannel(channel);
+        ConfigureManualPhy(apPhyHelper, 2, 2, noiseFigureDb);
+        apPhyHelper.Set("TxPowerStart", DoubleValue(txPowerDbm));
+        apPhyHelper.Set("TxPowerEnd", DoubleValue(txPowerDbm));
+        WifiHelper wifi;
+        wifi.SetStandard(WIFI_STANDARD_80211ax);
+        WifiMacHelper mac;
+        mac.SetType("ns3::ApWifiMac", "BeaconGeneration", BooleanValue(false));
+        const auto apDevices = wifi.Install(apPhyHelper, mac, apNodes);
+        std::array<Ptr<SpectrumWifiPhy>, 2> apPhys;
+        std::array<Mac48Address, 2> apAddresses;
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            auto device = DynamicCast<WifiNetDevice>(apDevices.Get(i));
+            apPhys[i] = DynamicCast<SpectrumWifiPhy>(device->GetPhy());
+            apAddresses[i] = device->GetMac()->GetAddress();
+            apPhys[i]->SetReceiveOkCallback(MakeCallback(&HeDlMuMimoTwoApStateTest::RxOk, this));
+            apPhys[i]->SetReceiveErrorCallback(MakeCallback(&HeDlMuMimoTwoApStateTest::RxError, this));
+        }
+        std::array<Ptr<WifiNetDevice>, 4> staDevices;
+        std::array<Ptr<SpectrumWifiPhy>, 4> staPhys;
+        mac.SetType("ns3::StaWifiMac", "ActiveProbing", BooleanValue(false));
+        for (std::size_t i = 0; i < 4; ++i)
+        {
+            HeDlMuTestSpectrumWifiPhyHelper staPhyHelper(staIds[i]);
+            staPhyHelper.SetChannel(channel);
+            ConfigureManualPhy(staPhyHelper, 1, 1, noiseFigureDb);
+            staDevices[i] =
+                DynamicCast<WifiNetDevice>(wifi.Install(staPhyHelper, mac, staNodes.Get(i)).Get(0));
+            staPhys[i] = DynamicCast<SpectrumWifiPhy>(staDevices[i]->GetPhy());
+            staPhys[i]->TraceConnectWithoutContext(
+                "SignalArrival",
+                MakeCallback(&HeDlMuMimoTwoApStateTest::Arrival, this).Bind(m_staIds[i]));
+            staPhys[i]->SetReceiveOkCallback(MakeCallback(&HeDlMuMimoTwoApStateTest::RxOk, this));
+            staPhys[i]->SetReceiveErrorCallback(MakeCallback(&HeDlMuMimoTwoApStateTest::RxError, this));
+        }
+        const WifiPhy::ChannelTuple operatingChannel{36, width, WIFI_PHY_BAND_5GHZ, 0};
+        for (const auto& phy : apPhys)
+        {
+            phy->SetOperatingChannel(operatingChannel);
+        }
+        for (const auto& phy : staPhys)
+        {
+            phy->SetOperatingChannel(operatingChannel);
+        }
+
+        const HeRu::RuSpec fullRu(HeRu::RU_242_TONE, 1, true);
+        std::array<WifiTxVector, 2> txVectors;
+        std::array<WifiConstPsduMap, 2> psdus;
+        for (uint32_t ap = 0; ap < 2; ++ap)
+        {
+            auto& txVector = txVectors[ap];
+            txVector.SetPreambleType(WIFI_PREAMBLE_HE_MU);
+            txVector.SetChannelWidth(width);
+            txVector.SetGuardInterval(800);
+            txVector.SetSigBMode(HePhy::GetVhtMcs(5));
+            for (uint32_t k = 0; k < 2; ++k)
+            {
+                const auto sta = 2 * ap + k;
+                txVector.SetHeMuUserInfo(staIds[sta], {fullRu, 11, 1});
+                WifiMacHeader header;
+                header.SetType(WIFI_MAC_QOSDATA);
+                header.SetQosTid(0);
+                header.SetAddr1(staDevices[sta]->GetMac()->GetAddress());
+                header.SetAddr2(apAddresses[ap]);
+                header.SetSequenceNumber(k + 1);
+                psdus[ap].emplace(staIds[sta], Create<WifiPsdu>(Create<Packet>(1200), header));
+            }
+        }
+
+        const uint16_t center =
+            apPhys[0]->GetOperatingChannel().GetPrimaryChannelCenterFrequency(width);
+        auto txPsd = WifiSpectrumValueHelper::CreateHeOfdmTxPowerSpectralDensity(
+            center, width, std::pow(10.0, (txPowerDbm - 30.0) / 10.0), apPhys[0]->GetGuardBandwidth(width));
+        const uint32_t numSubcarriers = txPsd->GetValuesN() - 1;
+        auto flat = [numSubcarriers](std::complex<double> first, std::complex<double> second) {
+            MimoChannelMatrix matrix(numSubcarriers, 1, 2);
+            for (uint32_t sc = 0; sc < numSubcarriers; ++sc)
+            {
+                matrix.Set(sc, 0, 0, first);
+                matrix.Set(sc, 0, 1, second);
+            }
+            return matrix;
+        };
+        auto directed = [this](MultiUserChannelSnapshot snapshot, uint32_t ap,
+                               const std::vector<uint32_t>& stations) {
+            for (std::size_t i = 0; i < snapshot.users.size(); ++i)
+            {
+                snapshot.users[i].txNodeId = m_apIds[ap];
+                snapshot.users[i].rxNodeId = m_staIds[stations[i]];
+                snapshot.users[i].widebandLossDb = 0.0;
+            }
+            return snapshot;
+        };
+        // A: orthogonal MU group; its physical channels also reach B's stations,
+        // with average port gain 0.25 at the first and 1 at the second.
+        const auto muA = directed(MakeDlMuSnapshot({{3, flat(1, 0)}, {9, flat(0, 1)}}), 0, {0, 1});
+        const auto txA = directed(MakeDlMuSnapshot({{3, flat(1, 0)}, {9, flat(0, 1)},
+                                                    {20, flat(0.5, 0.5)}, {21, flat(1, 1)}}),
+                                  0, {0, 1, 2, 3});
+        // B: correlated MU group.
+        const auto muB = directed(MakeDlMuSnapshot({{3, flat(1, 1)}, {9, flat(1, 1)}}), 1, {2, 3});
+        const auto txB = directed(MakeDlMuSnapshot({{3, flat(1, 1)}, {9, flat(1, 1)}}), 1, {2, 3});
+        const auto precoding = MakeIdentityDlMuPrecoding(numSubcarriers);
+        MimoChannelMatrix bystander(numSubcarriers, 1, 1);
+        for (uint32_t sc = 0; sc < numSubcarriers; ++sc)
+        {
+            bystander.Set(sc, 0, 0, {1.0, 0.0});
+        }
+        adapter->SetFixedChannelMatrix(bystander, 0.0);
+        // Install A first, then B: B must not replace A's state or channels.
+        adapter->SetDownlinkTransmissionSnapshot(txA);
+        adapter->SetDlMuMimoState(muA, precoding);
+        adapter->SetDownlinkTransmissionSnapshot(txB);
+        adapter->SetDlMuMimoState(muB, precoding);
+        const bool bothStates =
+            adapter->HasDlMuMimoState(m_apIds[0]) && adapter->HasDlMuMimoState(m_apIds[1]);
+        NS_TEST_ASSERT_MSG_EQ(bothStates, true, "an AP's MU state was replaced");
+        adapter->TraceConnectWithoutContext("MimoRx", MakeCallback(&HeDlMuMimoTwoApStateTest::MimoRx, this));
+
+        const auto ruBand = DynamicCast<HePhy>(apPhys[0]->GetPhyEntity(WIFI_MOD_CLASS_HE))
+                                ->GetRuBandForTx(txVectors[0], staIds[0]);
+        const double ruPowerW = IntegrateSpectrumBand(*txPsd, ruBand.indices);
+        const double noisePowerW =
+            WifiLinkBudget::Calculate(0.0, 0.0, HeRu::GetBandwidth(HeRu::RU_242_TONE) * 1e6, 290.0,
+                                      noiseFigureDb).GetReceiverNoisePowerW();
+        const double orthogonalSinr = ruPowerW / (2.0 * noisePowerW);
+        const double correlatedSinr = orthogonalSinr / (orthogonalSinr + 1.0);
+
+        for (const auto& phy : apPhys) { phy->AssignStreams(1); }
+        for (const auto& phy : staPhys) { phy->AssignStreams(1); }
+        const Time duration = WifiPhy::CalculateTxDuration(psdus[0], txVectors[0], WIFI_PHY_BAND_5GHZ);
+        const Time first = MilliSeconds(1);
+        const Time second = first + duration + MilliSeconds(1);
+        Simulator::Schedule(first, [&]() { apPhys[0]->Send(psdus[0], txVectors[0]); });
+        Simulator::Schedule(second, [&]() { apPhys[1]->Send(psdus[1], txVectors[1]); });
+        Simulator::Stop(second + duration + MicroSeconds(100));
+        Simulator::Run();
+
+        for (uint32_t k = 0; k < 2; ++k)
+        {
+            const auto& a = m_sinr[{m_apIds[0], m_staIds[k]}];
+            NS_TEST_ASSERT_MSG_EQ(a.size(), 1, "AP A's addressed user missed its MU payload");
+            if (a.size() == 1)
+            {
+                NS_TEST_ASSERT_MSG_EQ_TOL(a[0], orthogonalSinr, orthogonalSinr * 1e-10,
+                                          "AP A's user did not see A's MU state");
+            }
+            const auto& b = m_sinr[{m_apIds[1], m_staIds[2 + k]}];
+            NS_TEST_ASSERT_MSG_EQ(b.size(), 1, "AP B's addressed user missed its MU payload");
+            if (b.size() == 1)
+            {
+                NS_TEST_ASSERT_MSG_EQ_TOL(b[0], correlatedSinr, 1e-10,
+                                          "AP B's user did not see B's MU state");
+            }
+        }
+        const auto overheard =
+            m_firstArrivalDbm.count(m_staIds[2]) + m_firstArrivalDbm.count(m_staIds[3]);
+        NS_TEST_ASSERT_MSG_EQ(overheard, 2, "B's stations did not overhear A");
+        const double ratioDb = m_firstArrivalDbm[m_staIds[2]] - m_firstArrivalDbm[m_staIds[3]];
+        NS_TEST_ASSERT_MSG_EQ_TOL(ratioDb, 10.0 * std::log10(0.25), 1e-9,
+                                  "overhearing did not use A's physical channels");
+        Simulator::Destroy();
+    }
+
+    std::array<uint32_t, 2> m_apIds{};
+    std::array<uint32_t, 4> m_staIds{};
+    std::map<std::pair<uint32_t, uint32_t>, std::vector<double>> m_sinr;
+    std::map<uint32_t, double> m_firstArrivalDbm;
+};
+
 class DlMuMimoZfRzfAnalyticalTest : public TestCase
 {
   public:
@@ -5965,6 +6209,7 @@ class SionnaTestSuite : public TestSuite
         AddTestCase(new HeDlMuMimoSpectrumAdapterRejectionTest, TestCase::QUICK);
         AddTestCase(new HeDlMuMimoSpectrumPpduIntegrationTest, TestCase::QUICK);
         AddTestCase(new HeDlMuMimoSpectrumChannelReceptionTest, TestCase::QUICK);
+        AddTestCase(new HeDlMuMimoTwoApStateTest, TestCase::QUICK);
         AddTestCase(new DlMuMimoZfRzfAnalyticalTest, TestCase::QUICK);
         AddTestCase(new DlMuMimoZfRzfRejectionTest, TestCase::QUICK);
         AddTestCase(new DlMuMimoRejectionTest, TestCase::QUICK);

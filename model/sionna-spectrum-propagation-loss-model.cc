@@ -356,9 +356,33 @@ SionnaSpectrumPropagationLossModel::SetPrecodingMatrix(
 }
 
 void
+SionnaSpectrumPropagationLossModel::SetPrecodingMatrix(uint32_t txNodeId,
+                                                       const MimoPrecodingMatrix& precoding)
+{
+    m_transmitterPrecoders.insert_or_assign(txNodeId, precoding);
+}
+
+void
 SionnaSpectrumPropagationLossModel::ClearPrecodingMatrix()
 {
     m_precodingMatrix.reset();
+}
+
+void
+SionnaSpectrumPropagationLossModel::ClearPrecodingMatrix(uint32_t txNodeId)
+{
+    m_transmitterPrecoders.erase(txNodeId);
+}
+
+const MimoPrecodingMatrix*
+SionnaSpectrumPropagationLossModel::FindPrecodingMatrix(uint32_t txNodeId) const
+{
+    const auto own = m_transmitterPrecoders.find(txNodeId);
+    if (own != m_transmitterPrecoders.end())
+    {
+        return &own->second;
+    }
+    return m_precodingMatrix ? &*m_precodingMatrix : nullptr;
 }
 
 bool
@@ -379,19 +403,32 @@ SionnaSpectrumPropagationLossModel::SetDownlinkTransmissionSnapshot(
     const MultiUserChannelSnapshot& snapshot)
 {
     ValidateDownlinkTransmissionSnapshot(snapshot);
-    m_downlinkTransmissionSnapshot = snapshot;
+    // One transmitter per snapshot; it replaces only that transmitter's channels.
+    m_downlinkTransmissionSnapshots.insert_or_assign(snapshot.users.front().txNodeId, snapshot);
 }
 
 void
 SionnaSpectrumPropagationLossModel::ClearDownlinkTransmissionSnapshot()
 {
-    m_downlinkTransmissionSnapshot.reset();
+    m_downlinkTransmissionSnapshots.clear();
+}
+
+void
+SionnaSpectrumPropagationLossModel::ClearDownlinkTransmissionSnapshot(uint32_t txNodeId)
+{
+    m_downlinkTransmissionSnapshots.erase(txNodeId);
 }
 
 bool
 SionnaSpectrumPropagationLossModel::HasDownlinkTransmissionSnapshot() const
 {
-    return m_downlinkTransmissionSnapshot.has_value();
+    return !m_downlinkTransmissionSnapshots.empty();
+}
+
+bool
+SionnaSpectrumPropagationLossModel::HasDownlinkTransmissionSnapshot(uint32_t txNodeId) const
+{
+    return m_downlinkTransmissionSnapshots.count(txNodeId) != 0;
 }
 
 void
@@ -413,21 +450,32 @@ SionnaSpectrumPropagationLossModel::SetDlMuMimoState(
                 "Sionna HE-DL-MU state requires one AP, unique directed receivers, and finite loss");
         }
     }
-    m_dlMuSnapshot = snapshot;
-    m_dlMuPrecoding = precoding;
+    // Each AP keeps its own state; installing one AP leaves the others intact.
+    m_dlMuStates.insert_or_assign(txNodeId, std::make_pair(snapshot, precoding));
 }
 
 void
 SionnaSpectrumPropagationLossModel::ClearDlMuMimoState()
 {
-    m_dlMuSnapshot.reset();
-    m_dlMuPrecoding.reset();
+    m_dlMuStates.clear();
+}
+
+void
+SionnaSpectrumPropagationLossModel::ClearDlMuMimoState(uint32_t txNodeId)
+{
+    m_dlMuStates.erase(txNodeId);
 }
 
 bool
 SionnaSpectrumPropagationLossModel::HasDlMuMimoState() const
 {
-    return m_dlMuSnapshot.has_value() && m_dlMuPrecoding.has_value();
+    return !m_dlMuStates.empty();
+}
+
+bool
+SionnaSpectrumPropagationLossModel::HasDlMuMimoState(uint32_t txNodeId) const
+{
+    return m_dlMuStates.count(txNodeId) != 0;
 }
 
 double
@@ -751,9 +799,10 @@ SionnaSpectrumPropagationLossModel::DoCalcRxPowerSpectralDensity(Ptr<const Spect
     // Physical directed channels apply to every AP-to-STA transmission, while
     // the selected MU state applies only to an addressed MU payload.
     const MultiUserChannel* transmissionReceiver = nullptr;
-    if (m_downlinkTransmissionSnapshot)
+    const auto transmission = m_downlinkTransmissionSnapshots.find(aId);
+    if (transmission != m_downlinkTransmissionSnapshots.end())
     {
-        for (const auto& user : m_downlinkTransmissionSnapshot->users)
+        for (const auto& user : transmission->second.users)
         {
             if (user.txNodeId == aId && user.rxNodeId == bId)
             {
@@ -765,9 +814,14 @@ SionnaSpectrumPropagationLossModel::DoCalcRxPowerSpectralDensity(Ptr<const Spect
     }
 
     const MultiUserChannel* muReceiver = nullptr;
-    if (isHeMu && HasDlMuMimoState())
+    const auto muState = m_dlMuStates.find(aId);
+    const MultiUserChannelSnapshot* dlMuSnapshot =
+        muState != m_dlMuStates.end() ? &muState->second.first : nullptr;
+    const DlMuMimoPrecodingMatrix* dlMuPrecoding =
+        muState != m_dlMuStates.end() ? &muState->second.second : nullptr;
+    if (isHeMu && dlMuSnapshot)
     {
-        for (const auto& user : m_dlMuSnapshot->users)
+        for (const auto& user : dlMuSnapshot->users)
         {
             if (user.txNodeId == aId && user.rxNodeId == bId)
             {
@@ -815,7 +869,7 @@ SionnaSpectrumPropagationLossModel::DoCalcRxPowerSpectralDensity(Ptr<const Spect
                           : m_propagationCache->GetPropagationChannelMatrix(a, b)));
     const uint32_t psdSubcarriers = params->psd->GetValuesN() - 1;
     std::optional<MimoPrecodingMatrix> sampledPrecoder;
-    const MimoPrecodingMatrix* suPrecoder = m_precodingMatrix ? &*m_precodingMatrix : nullptr;
+    const MimoPrecodingMatrix* suPrecoder = FindPrecodingMatrix(aId);
     // Minstrel and legacy responses can occupy a narrower primary channel.
     // Sample actual frequency centres, preserving the original wideband loss.
     if (hasWifiPpdu && m_propagationCache && !m_fixedChannelEnabled &&
@@ -913,9 +967,9 @@ SionnaSpectrumPropagationLossModel::DoCalcRxPowerSpectralDensity(Ptr<const Spect
         NS_ABORT_MSG_IF(!hePpdu, "WIFI_PREAMBLE_HE_MU requires an HePpdu");
         const auto& txVector = hePpdu->GetTxVector();
         NS_ABORT_MSG_IF(txPhy->GetNumberOfAntennas() !=
-                            m_dlMuSnapshot->users.front().channel.GetNumTxAntennas() ||
+                            dlMuSnapshot->users.front().channel.GetNumTxAntennas() ||
                             txPhy->GetMaxSupportedTxSpatialStreams() <
-                                m_dlMuPrecoding->GetNumStreams(),
+                                dlMuPrecoding->GetNumStreams(),
                         "Transmitter PHY dimensions do not support the joint MU precoder");
         NS_ABORT_MSG_IF(!std::isfinite(m_receiverNoiseFigureDb),
                         "Configure the MIMO receiver noise figure explicitly and consistently "
@@ -929,9 +983,9 @@ SionnaSpectrumPropagationLossModel::DoCalcRxPowerSpectralDensity(Ptr<const Spect
         Ptr<ErrorRateModel> errorRateModel = GetErrorRateModel(currentRxPhy);
 
         std::vector<SionnaHeDlMuMimoSpectrumUserTransmission> users;
-        users.reserve(m_dlMuSnapshot->users.size());
+        users.reserve(dlMuSnapshot->users.size());
         std::optional<WifiSpectrumBandIndices> currentRuIndices;
-        for (const auto& snapshotUser : m_dlMuSnapshot->users)
+        for (const auto& snapshotUser : dlMuSnapshot->users)
         {
             NS_ABORT_MSG_IF(snapshotUser.rxNodeId >= NodeList::GetNNodes(),
                             "HE DL MU snapshot references an unknown receiver node");
@@ -1027,8 +1081,8 @@ SionnaSpectrumPropagationLossModel::DoCalcRxPowerSpectralDensity(Ptr<const Spect
         NS_ABORT_MSG_IF(!addressedMuPsdu || !currentRuIndices,
                         "Current receiver is not addressed by the HE DL MU PPDU");
 
-        const auto muRx = CalculateHeDlMuMimoRx(*m_dlMuSnapshot,
-                                                *m_dlMuPrecoding,
+        const auto muRx = CalculateHeDlMuMimoRx(*dlMuSnapshot,
+                                                *dlMuPrecoding,
                                                 txVector,
                                                 users,
                                                 txPhy->GetNumberOfAntennas(),
@@ -1075,10 +1129,10 @@ SionnaSpectrumPropagationLossModel::DoCalcRxPowerSpectralDensity(Ptr<const Spect
                     }
                     double received = 0.0;
                     double activePower = 0.0;
-                    const auto& matrix = m_dlMuPrecoding->GetPrecodingMatrix();
-                    for (uint32_t column = 0; column < m_dlMuPrecoding->GetNumStreams(); ++column)
+                    const auto& matrix = dlMuPrecoding->GetPrecodingMatrix();
+                    for (uint32_t column = 0; column < dlMuPrecoding->GetNumStreams(); ++column)
                     {
-                        const auto owner = m_dlMuPrecoding->GetStreamMapping(column).userId;
+                        const auto owner = dlMuPrecoding->GetStreamMapping(column).userId;
                         if (ruByUser.at(owner) != ruByUser.at(user.userId))
                         {
                             continue;
@@ -1089,7 +1143,7 @@ SionnaSpectrumPropagationLossModel::DoCalcRxPowerSpectralDensity(Ptr<const Spect
                             effective += channel.Get(sc, 0, tx) * matrix.Get(sc, tx, column);
                         }
                         received += std::norm(effective);
-                        activePower += m_dlMuPrecoding->GetStreamPower(sc, column);
+                        activePower += dlMuPrecoding->GetStreamPower(sc, column);
                     }
                     // The numerical calculation already validated positive group power.
                     gain = received / activePower;

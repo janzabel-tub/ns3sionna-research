@@ -32,6 +32,7 @@
 
 #include <limits>
 #include <map>
+#include <utility>
 #include <optional>
 #include <vector>
 
@@ -137,11 +138,20 @@ class SionnaSpectrumPropagationLossModel : public SpectrumPropagationLossModel
     void ConfigureAwgnSnrOffsetsDb(
         const std::map<HeAwgnCalibrationKey, double>& offsetsDb);
 
-    /** Configure a validated user-provided fixed precoding tensor. */
+    /**
+     * Configure the default HE-SU precoding tensor. It applies to every
+     * transmitter without its own precoder (see the overload with a node ID).
+     */
     void SetPrecodingMatrix(const MimoPrecodingMatrix& precoding);
 
-    /** Restore the Phase-2 path without precoding. */
+    /** Configure the HE-SU precoding tensor of one transmitter node. */
+    void SetPrecodingMatrix(uint32_t txNodeId, const MimoPrecodingMatrix& precoding);
+
+    /** Remove the default precoder (Phase-2 path for transmitters without their own). */
     void ClearPrecodingMatrix();
+
+    /** Remove one transmitter's own precoder; the default applies again. */
+    void ClearPrecodingMatrix(uint32_t txNodeId);
 
     /** Return whether fixed precoding is configured. */
     bool HasPrecodingMatrix() const;
@@ -156,11 +166,17 @@ class SionnaSpectrumPropagationLossModel : public SpectrumPropagationLossModel
      */
     void SetDownlinkTransmissionSnapshot(const MultiUserChannelSnapshot& snapshot);
 
-    /** Remove explicit directed downlink transmission channels. */
+    /** Remove the explicit directed downlink channels of every transmitter. */
     void ClearDownlinkTransmissionSnapshot();
 
-    /** Return whether explicit directed downlink transmission channels exist. */
+    /** Remove the explicit directed downlink channels of one transmitter. */
+    void ClearDownlinkTransmissionSnapshot(uint32_t txNodeId);
+
+    /** Return whether any transmitter has explicit directed downlink channels. */
     bool HasDownlinkTransmissionSnapshot() const;
+
+    /** Return whether one transmitter has explicit directed downlink channels. */
+    bool HasDownlinkTransmissionSnapshot(uint32_t txNodeId) const;
 
     /**
      * Install one immutable Phase-4.4 downlink MU snapshot and joint precoder.
@@ -171,11 +187,17 @@ class SionnaSpectrumPropagationLossModel : public SpectrumPropagationLossModel
     void SetDlMuMimoState(const MultiUserChannelSnapshot& snapshot,
                           const DlMuMimoPrecodingMatrix& precoding);
 
-    /** Remove the explicitly installed HE-DL-MU state. */
+    /** Remove the HE-DL-MU state of every AP. */
     void ClearDlMuMimoState();
 
-    /** Return whether a validated HE-DL-MU state is installed. */
+    /** Remove the HE-DL-MU state of one AP. */
+    void ClearDlMuMimoState(uint32_t txNodeId);
+
+    /** Return whether any AP has a validated HE-DL-MU state. */
     bool HasDlMuMimoState() const;
+
+    /** Return whether one AP has a validated HE-DL-MU state. */
+    bool HasDlMuMimoState(uint32_t txNodeId) const;
 
     /** Return the receiver noise figure configured for the integrated path. */
     double GetReceiverNoiseFigureDb() const;
@@ -234,10 +256,14 @@ class SionnaSpectrumPropagationLossModel : public SpectrumPropagationLossModel
 
     Ptr<SionnaPropagationCache> m_propagationCache;
     Ptr<HeSuMimoLinkAbstraction> m_linkAbstraction;
-    std::optional<MimoPrecodingMatrix> m_precodingMatrix;
-    std::optional<MultiUserChannelSnapshot> m_downlinkTransmissionSnapshot;
-    std::optional<MultiUserChannelSnapshot> m_dlMuSnapshot;
-    std::optional<DlMuMimoPrecodingMatrix> m_dlMuPrecoding;
+    /** Own HE-SU precoder of a transmitter, else the default one. */
+    const MimoPrecodingMatrix* FindPrecodingMatrix(uint32_t txNodeId) const;
+
+    // State per transmitter node ID (Phase 6.5): several APs share a channel.
+    std::optional<MimoPrecodingMatrix> m_precodingMatrix; //!< default SU precoder
+    std::map<uint32_t, MimoPrecodingMatrix> m_transmitterPrecoders;
+    std::map<uint32_t, MultiUserChannelSnapshot> m_downlinkTransmissionSnapshots;
+    std::map<uint32_t, std::pair<MultiUserChannelSnapshot, DlMuMimoPrecodingMatrix>> m_dlMuStates;
     std::map<uint8_t, double> m_eesmBetas;
     std::map<HeAwgnCalibrationKey, double> m_awgnSnrOffsetsDb;
     bool m_fixedChannelEnabled{false};

@@ -35,6 +35,8 @@
 #include "ns3/wifi-net-device.h"
 #include "ns3/wifi-psdu.h"
 
+#include <cmath>
+#include <map>
 #include <set>
 
 using namespace ns3;
@@ -916,6 +918,196 @@ class SionnaDlMuMimoSchedulerAttributeTest : public TestCase
     }
 };
 
+// Phase 6.5: the scheduler's SU fallback precodes with MRT from the CSI at
+// t_csi = t - d and the PPDU propagates over the channel at t. On
+// h(t) = [1, exp(j 2 pi f t)] the MRT gain is |1 + exp(j 2 pi f d)|^2 / 2
+// = 2 cos^2(pi f d), so the SINR is 2 rho cos^2(pi f d) instead of 2 rho.
+class DlMuMimoSuFallbackAgedCsiTest : public TestCase
+{
+  public:
+    DlMuMimoSuFallbackAgedCsiTest()
+        : TestCase("SU fallback MRT uses CSI at t_csi and shows the analytic aging loss")
+    {
+    }
+
+  private:
+    static constexpr double kRotationHz = 25.0;
+    static constexpr uint32_t kGrid = 768;
+
+    struct Observation
+    {
+        std::map<Mac48Address, uint32_t> nodeOf;
+        uint32_t addressedNode{0};
+        std::vector<double> sinrDb;
+
+        void OnTx(WifiConstPsduMap psdus, WifiTxVector tx, double)
+        {
+            addressedNode = 0;
+            if (tx.GetPreambleType() == WIFI_PREAMBLE_HE_SU && !psdus.empty())
+            {
+                const auto node = nodeOf.find(psdus.begin()->second->GetAddr1());
+                addressedNode = node == nodeOf.end() ? 0 : node->second;
+            }
+        }
+
+        void OnMimoRx(uint64_t, uint32_t, uint32_t rxNodeId, double sinr, double, uint32_t)
+        {
+            if (addressedNode != 0 && rxNodeId == addressedNode)
+            {
+                sinrDb.push_back(10.0 * std::log10(sinr));
+            }
+        }
+    };
+
+    static MultiUserChannelSnapshot Snapshot(Time t, uint32_t apNodeId,
+                                             const std::vector<uint32_t>& staNodeIds)
+    {
+        MultiUserChannelSnapshot snapshot{t, MultiUserChannelDirection::DOWNLINK, {}};
+        const double theta = 2 * M_PI * kRotationHz * t.GetSeconds();
+        for (uint32_t id = 1; id <= 2; ++id)
+        {
+            MimoChannelMatrix channel(kGrid, 1, 2);
+            std::vector<int> frequencies(kGrid);
+            for (uint32_t k = 0; k < kGrid; ++k)
+            {
+                channel.Set(k, 0, 0, {1.0, 0.0});
+                channel.Set(k, 0, 1, std::polar(1.0, theta + (id == 2 ? M_PI : 0.0)));
+                frequencies[k] = k;
+            }
+            snapshot.users.push_back({id, apNodeId, staNodeIds.at(id - 1),
+                                      MultiUserChannelDirection::DOWNLINK, t,
+                                      {1, 1, 0.5, 0.5, "iso", "V"}, std::move(frequencies),
+                                      60.0, std::move(channel)});
+        }
+        return snapshot;
+    }
+
+    static void SendBurst(Ptr<WifiNetDevice> ap, Mac48Address first, Mac48Address second)
+    {
+        ap->Send(Create<Packet>(1200), first, 0x0800);
+        ap->Send(Create<Packet>(1200), second, 0x0800);
+        Simulator::Schedule(MicroSeconds(200), &SendBurst, ap, first, second);
+    }
+
+    std::vector<double> Run(Time feedbackDelay)
+    {
+        RngSeedManager::SetSeed(1);
+        RngSeedManager::SetRun(1);
+        NodeContainer nodes;
+        nodes.Create(3);
+        MobilityHelper mobility;
+        mobility.SetMobilityModel("ns3::ConstantPositionMobilityModel");
+        mobility.Install(nodes);
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+            nodes.Get(i)->GetObject<MobilityModel>()->SetPosition(Vector(i + 1.0, 0, 0));
+        }
+        const uint32_t apId = nodes.Get(0)->GetId();
+        const std::vector<uint32_t> staIds{nodes.Get(1)->GetId(), nodes.Get(2)->GetId()};
+        auto channel = CreateObject<MultiModelSpectrumChannel>();
+        auto loss = CreateObject<MatrixPropagationLossModel>();
+        loss->SetDefaultLoss(60);
+        channel->AddPropagationLossModel(loss);
+        channel->SetPropagationDelayModel(CreateObject<ConstantSpeedPropagationDelayModel>());
+        auto model = CreateObject<SionnaSpectrumPropagationLossModel>();
+        const auto initial = Snapshot(Seconds(0), apId, staIds);
+        model->SetFixedChannelMatrix(initial.users.front().channel, 60.0);
+        model->SetPrecodingMatrix(
+            MimoPrecodingMatrix::MaximumRatioTransmission(initial.users.front().channel));
+        channel->AddSpectrumPropagationLossModel(model);
+
+        SionnaMimoConfiguration configuration;
+        configuration.effectiveSinrModel = SionnaMimoEffectiveSinrModel::EESM;
+        configuration.mode = SionnaMimoMode::MU_MIMO;
+        configuration.txArray.numColumns = 2;
+        configuration.numTxAntennas = 2;
+        configuration.rxArray.numColumns = 1;
+        configuration.numRxAntennas = 1;
+        configuration.maxNss = 1;
+        configuration.receiverNoiseFigureDb = 7;
+        configuration.eesmBetaLinear.emplace(5, 2.0);
+        DlMuMimoRuntimeConfiguration runtime;
+        runtime.groupingMode = DlMuMimoGroupingMode::FIXED;
+        runtime.requestedUserIds = {1, 2};
+        runtime.precoder = DlMuMimoRuntimePrecoder::ZERO_FORCING;
+        runtime.timing.updateInterval = Seconds(0);
+        runtime.timing.feedbackDelay = feedbackDelay;
+        configuration.dlMu = runtime;
+
+        SionnaHelper sionna("", "inproc://dl-mu-mimo-su-fallback-test");
+        SpectrumWifiPhyHelper apPhy;
+        SpectrumWifiPhyHelper staPhy;
+        SionnaMimoHelper(configuration).ApplyForHeMcs(5, sionna, apPhy, staPhy, model);
+        for (auto* phy : {&apPhy, &staPhy})
+        {
+            phy->SetChannel(channel);
+            phy->SetErrorRateModel("ns3::TableBasedErrorRateModel");
+            phy->Set("ChannelSettings", StringValue("{36, 20, BAND_5GHZ, 0}"));
+            phy->Set("TxPowerStart", DoubleValue(0));
+            phy->Set("TxPowerEnd", DoubleValue(0));
+        }
+        WifiHelper wifi;
+        wifi.SetStandard(WIFI_STANDARD_80211ax);
+        wifi.SetRemoteStationManager("ns3::ConstantRateWifiManager", "DataMode",
+                                     StringValue("HeMcs5"), "ControlMode",
+                                     StringValue("OfdmRate24Mbps"));
+        WifiMacHelper mac;
+        const Ssid ssid("dl-mu-mimo-su-fallback-test");
+        mac.SetType("ns3::StaWifiMac", "Ssid", SsidValue(ssid), "ActiveProbing", BooleanValue(false));
+        NodeContainer stas(nodes.Get(1), nodes.Get(2));
+        auto staDevices = wifi.Install(staPhy, mac, stas);
+        mac.SetType("ns3::ApWifiMac", "Ssid", SsidValue(ssid));
+        auto apDevices = wifi.Install(apPhy, mac, nodes.Get(0));
+        auto apDevice = DynamicCast<WifiNetDevice>(apDevices.Get(0));
+
+        Observation observation;
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            observation.nodeOf[Mac48Address::ConvertFrom(staDevices.Get(i)->GetAddress())] = staIds[i];
+        }
+        const auto provider = [apId, staIds](Time t) { return Snapshot(t, apId, staIds); };
+        SionnaMimoHelper(configuration)
+            .InstallDownlink(apDevice,
+                             {{1, DynamicCast<WifiNetDevice>(staDevices.Get(0))},
+                              {2, DynamicCast<WifiNetDevice>(staDevices.Get(1))}},
+                             model,
+                             provider,
+                             SionnaMimoDownlinkScheduling::SU_ROUND_ROBIN);
+        apDevice->GetPhy()->TraceConnectWithoutContext(
+            "PhyTxPsduBegin", MakeCallback(&Observation::OnTx, &observation));
+        model->TraceConnectWithoutContext("MimoRx", MakeCallback(&Observation::OnMimoRx, &observation));
+        Simulator::Schedule(Seconds(0.5), &SendBurst, apDevice,
+                            Mac48Address::ConvertFrom(staDevices.Get(0)->GetAddress()),
+                            Mac48Address::ConvertFrom(staDevices.Get(1)->GetAddress()));
+        Simulator::Stop(Seconds(0.55));
+        Simulator::Run();
+        Simulator::Destroy();
+        return observation.sinrDb;
+    }
+
+    void DoRun() override
+    {
+        // 2 rho with rho = P_tx / (L k T B F): 0 dBm, 60 dB, 20 MHz, NF 7 dB.
+        const double twoRhoDb =
+            10.0 * std::log10(2.0 * 1e-9 / (1.3803e-23 * 290.0 * 20e6 * std::pow(10.0, 0.7)));
+        const Time delay = MilliSeconds(2);
+        const double agedDb =
+            twoRhoDb + 10.0 * std::log10(std::pow(std::cos(M_PI * kRotationHz * delay.GetSeconds()), 2));
+        for (const auto& [feedbackDelay, expectedDb] :
+             {std::pair{Seconds(0), twoRhoDb}, std::pair{delay, agedDb}})
+        {
+            const auto sinrDb = Run(feedbackDelay);
+            NS_TEST_ASSERT_MSG_GT(sinrDb.size(), 10, "too few addressed SU receptions");
+            for (const double value : sinrDb)
+            {
+                NS_TEST_ASSERT_MSG_EQ_TOL(value, expectedDb, 1e-6,
+                                          "SU fallback SINR with feedback delay "
+                                              << feedbackDelay.As(Time::MS));
+            }
+        }
+    }
+};
+
 class DlMuMimoRuntimeTestSuite : public TestSuite
 {
   public:
@@ -928,6 +1120,7 @@ class DlMuMimoRuntimeTestSuite : public TestSuite
         AddTestCase(new HePpduCodingTest, TestCase::QUICK);
         AddTestCase(new DlMuMimoSchedulerTxVectorTest, TestCase::QUICK);
         AddTestCase(new SionnaDlMuMimoSchedulerAttributeTest, TestCase::QUICK);
+        AddTestCase(new DlMuMimoSuFallbackAgedCsiTest, TestCase::QUICK);
     }
 };
 
