@@ -2057,3 +2057,31 @@ HE-SU- und HE-MU-PPDUs behalten nach `ResetTxVector()` BCC beziehungsweise
 LDPC. Mit dem Patch besteht die PER-Prüfung der Teilphase 6.4 (Abschnitt
 7.24). Ergebnisse früherer Läufe mit `ldpc=true` gelten als BCC-Ergebnisse
 (Korrekturen am Anfang dieses Protokolls).
+
+### 7.24 Teilphase 6.4: gleiche Ratenwahlklasse für SU und MU
+
+Stand 27. November 2026. Neu ist `SionnaIdealRateWifiManager`
+(Modelldokument, Abschnitt 5.24). Er bewertet je Datenrahmen alle zulässigen
+Paare (NSS, MCS) mit `CalculateMimoRx` des Adapters, dem Precoder der
+Laufzeit und der Empfangsleistung des HE-SU-Pfads und wählt das Maximum der
+gemeinsamen Bewertung `SionnaRateScore`. Beide Performanzbeispiele kennen
+`rateAdaptation=ideal`; die Runner setzen mit `RATE_CONTROL=ideal|minstrel`
+SU- und MU-Ratenwahl gemeinsam. Ohne `RATE_CONTROL` bleiben die bisherigen
+Standards unverändert. Im MU-Beispiel melden Stationen HE-MCS 0–11, wenn
+`ldpc=true` gilt, sonst wie bisher 0–9.
+
+Neue Suite `sionna-ideal-rate`, auf ai1 bestanden:
+
+- Analytisch, 4×4, 20 MHz, −40 dBm: Der Rang-1-Kanal wählt NSS 1, der
+  Einheitsdiagonalkanal NSS 4; beide Wahlen gleichen einem unabhängigen
+  vollständigen Argmax von $S$ über 4 NSS und 12 LDPC-MCS.
+- Gesättigter Lauf auf fester CFR $\mathrm{diag}(1{,}6;\,1{,}3;\,0{,}8;\,0{,}3)$,
+  72 dB, LDPC, 1500-Byte-PSDUs: Alle Datenrahmen verwenden dasselbe Paar
+  (NSS 2, MCS 8), gleich dem Offline-Argmax, und die empirische PER liegt im
+  99-%-Binomialbereich der Modell-PER (Prüfung wie in Teilphase 6.1).
+
+Der erste Lauf dieser PER-Prüfung schlug fehl und führte zur Korrektur in
+Abschnitt 7.23: Ohne den Codierungspatch dekodierte der Empfänger BCC. Ob
+`RATE_CONTROL=minstrel` die bisherigen Ergebnisse bytegleich reproduziert,
+prüft der gemeinsame Abschlusslauf (Abschnitt 7.25).
+

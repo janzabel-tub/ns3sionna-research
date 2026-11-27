@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "ns3/sionna-helper.h"
+#include "ns3/sionna-ideal-rate-wifi-manager.h"
 #include "ns3/sionna-mimo-helper.h"
 #include "ns3/ampdu-subframe-header.h"
 #include "ns3/wifi-module.h"
@@ -936,7 +937,7 @@ RunSimulation(  const std::string environment,
         mimo.precodingMatrix = MimoPrecodingMatrix::FrequencyFlat(
             bins, g_options.antennaCount, g_options.streams, identity);
     }
-    if (rate_adaptation == "minstrel")
+    if (rate_adaptation != "fixed")
         SionnaMimoHelper(mimo).Apply(sionnaHelper, apPhy, spectrumPhy, spectrumLossModel);
     else
         SionnaMimoHelper(mimo).ApplyForHeMcs(mcs, sionnaHelper, apPhy, spectrumPhy, spectrumLossModel);
@@ -986,6 +987,13 @@ RunSimulation(  const std::string environment,
                                      "UseLatestAmendmentOnly", BooleanValue(true),
                                      "RtsCtsThreshold", UintegerValue(rtsThreshold));
     }
+    // rateAdaptation=ideal: the AP uses SionnaIdealRateWifiManager (configured
+    // after installation); stations keep Minstrel for their uplink frames.
+    WifiHelper staWifi = wifi;
+    if (rate_adaptation == "ideal")
+        wifi.SetRemoteStationManager("ns3::SionnaIdealRateWifiManager",
+                                     "ControlMode", StringValue("OfdmRate24Mbps"),
+                                     "RtsCtsThreshold", UintegerValue(rtsThreshold));
 
     // Transport setup: UDP keeps the same continuously-on offered load.
     DataRate dataRate(std::to_string(data_Rate_mbps) + "Mb/s");
@@ -1004,7 +1012,7 @@ RunSimulation(  const std::string environment,
     mac.SetType("ns3::StaWifiMac",
                 "Ssid",        SsidValue(ssid),
                 "ActiveProbing", BooleanValue(true));
-    staDevices = wifi.Install(spectrumPhy, mac, wifiStaNodes);
+    staDevices = (rate_adaptation == "ideal" ? staWifi : wifi).Install(spectrumPhy, mac, wifiStaNodes);
 
     NetDeviceContainer apDevices;
     mac.SetType("ns3::ApWifiMac",
@@ -1013,6 +1021,36 @@ RunSimulation(  const std::string environment,
                 "BeaconInterval",    TimeValue(MicroSeconds(102400)),
                 "EnableBeaconJitter", BooleanValue(false));
     apDevices = wifi.Install(apPhy, mac, wifiApNode);
+    if (rate_adaptation == "ideal")
+    {
+        auto manager = DynamicCast<SionnaIdealRateWifiManager>(
+            DynamicCast<WifiNetDevice>(apDevices.Get(0))->GetRemoteStationManager());
+        Require(bool(manager), "rateAdaptation=ideal did not install SionnaIdealRateWifiManager");
+        std::map<Mac48Address, Ptr<WifiNetDevice>> stations;
+        for (uint32_t i = 0; i < staDevices.GetN(); ++i)
+        {
+            auto device = DynamicCast<WifiNetDevice>(staDevices.Get(i));
+            stations.emplace(device->GetMac()->GetAddress(), device);
+        }
+        auto apMobility = wifiApNode.Get(0)->GetObject<MobilityModel>();
+        // The same precoder ExperimentSpectrumLoss installs per HE-SU PPDU.
+        const SionnaSuPrecoderFunction precoder =
+            g_options.precoding == "svd" ? SionnaSuPrecoderFunction(&SionnaIdealRateWifiManager::SvdPrecoder)
+                                         : SionnaSuPrecoderFunction(&SionnaIdealRateWifiManager::OpenLoopPrecoder);
+        manager->Configure(
+            spectrumLossModel,
+            [propagationCache, apMobility, stations](Mac48Address address)
+                -> std::optional<SionnaIdealRateLink> {
+                const auto station = stations.find(address);
+                if (station == stations.end())
+                    return std::nullopt;
+                auto sta = station->second->GetNode()->GetObject<MobilityModel>();
+                return SionnaIdealRateLink{propagationCache->GetPropagationChannelMatrix(apMobility, sta),
+                                           propagationCache->GetPropagationLoss(apMobility, sta),
+                                           station->second->GetPhy()};
+            },
+            precoder);
+    }
 
     if (enable_minstrel_rate_trace)
     {
@@ -1283,7 +1321,10 @@ RunSimulation(  const std::string environment,
            << "\neffectiveSinrModel=MEAN_UNCODED_BER\nreceiver=LINEAR_MMSE"
            << "\nnormalization=UNIT_AVERAGE_PAIR_POWER\nrateAdaptation=" << rate_adaptation
            << "\nmcs=" << (rate_adaptation == "fixed" ? std::to_string(mcs) : "adaptive")
-           << "\nstreamsMeaning=" << (rate_adaptation == "minstrel" ? "maximumNss" : "fixedNss")
+           << "\nstreamsMeaning=" << (rate_adaptation == "fixed" ? "fixedNss" : "maximumNss")
+           << "\napRateControl=" << (rate_adaptation == "ideal"
+               ? "SionnaIdealRateWifiManager (" + std::string(g_options.precoding == "svd" ? "SVD" : "open loop") + ", ideal CSI)"
+               : rate_adaptation == "fixed" ? "ConstantRateWifiManager" : "MinstrelHtWifiManager")
            << "\nopenLoopSpatialMapping=stream s uses antenna port s"
            << "\nldpc=" << g_options.ldpc
            << "\ntransport=" << g_options.transport << "\napplicationPacketSizeBytes=1472"
@@ -1387,7 +1428,8 @@ main(int argc, char* argv[])
     cmd.AddValue("fixedCoherenceTimeMs", "Fixed cache coherence in ms; 0 uses dynamic value", coherenceMs);
     cmd.AddValue("dataRate", "Offered application load in Mb/s PER STATION", dataRate);
     addString("transport", "tcp (default) or udp; continuously-on downlink load", g_options.transport);
-    addString("rateAdaptation", "minstrel (adaptive HE MCS/NSS/width/GI), or fixed", rateAdaptation);
+    addString("rateAdaptation", "minstrel (adaptive HE MCS/NSS/width/GI), ideal "
+              "(SionnaIdealRateWifiManager on the AP), or fixed", rateAdaptation);
     cmd.AddValue("mcs", "HE MCS for rateAdaptation=fixed, 0--11; ignored by Minstrel", mcs);
     addString("tcpVariant", "TCP congestion-control TypeId", g_options.tcpVariant);
     cmd.AddValue("seed", "Shared ns-3/Sionna seed", seed);
@@ -1421,10 +1463,11 @@ main(int argc, char* argv[])
                 "require 1 <= sim_min_stas <= sim_max_stas <= 253");
         Require(g_options.staPositions.empty() || minStas == maxStas,
                 "explicit staPositions requires sim_min_stas=sim_max_stas");
-        Require(rateAdaptation == "fixed" || rateAdaptation == "minstrel", "rateAdaptation must be fixed or minstrel");
+        Require(rateAdaptation == "fixed" || rateAdaptation == "minstrel" || rateAdaptation == "ideal",
+                "rateAdaptation must be fixed, minstrel or ideal");
         Require(mcs <= 11 && seed > 0 && g_options.run > 0 && dataRate > 0,
                 "invalid MCS, seed, RNG run or data rate");
-        Require(g_options.ldpc || (rateAdaptation == "fixed" && mcs < 10),
+        Require(g_options.ldpc || rateAdaptation == "ideal" || (rateAdaptation == "fixed" && mcs < 10),
                 "HE MCS 10/11 and Minstrel's full HE rate set require ldpc=true");
         Require(g_options.channelWidthMhz == 20 || g_options.channelWidthMhz == 40 ||
                     g_options.channelWidthMhz == 80, "channelWidthMhz must be 20, 40 or 80");

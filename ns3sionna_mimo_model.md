@@ -2162,6 +2162,56 @@ ns-3-Baum und wendet fehlende vorwärts an. Sie halten die Kernänderungen klein
 | `ns-3.40-minstrel-he-mcs-list.patch` | Minstrel-Initialisierung verwendet die lokale HE-MCS-Liste | STA-MCS-Grenze 9 ohne Zugriff auf zwölf vorausgesetzte Einträge |
 | `ns-3.40-he-sig-coding.patch` | `HePpdu` führt ein Codierungsfeld im HE-SU- und HE-MU-SIG-Header und setzt LDPC beim Rekonstruieren des TxVectors | ohne Patch verwirft `WifiPhy::Send` mit `ResetTxVector()` die Codierung; jeder HE-Empfänger dekodiert dann BCC, auch bei LDPC-Sendung |
 
+### 5.24 Ideale SU-Ratenwahl
+
+`SionnaIdealRateWifiManager` (`model/sionna-ideal-rate-wifi-manager.{h,cc}`,
+TypeId `ns3::SionnaIdealRateWifiManager`) ist ein `WifiRemoteStationManager`
+für den AP. Für jeden Datenrahmen an eine Station bewertet er alle zulässigen
+Paare aus Streamzahl $n\in\{1,\ldots,n_\mathrm{max}\}$ und MCS
+$m\in\{0,\ldots,m_\mathrm{max}\}$ auf der aktuellen CSI mit derselben
+Bewertung $S$ wie der MU-Scheduler (Abschnitt 5.22) für einen Nutzer:
+
+\[
+  S(n,m) = \frac{L\,\bigl(1-\mathrm{PER}(n,m,L)\bigr)}
+                {T_\mathrm{PPDU}(L,n,m) + T_\mathrm{O}},\qquad
+  (n^\ast, m^\ast) = \arg\max_{n,m} S(n,m).
+\]
+
+Dabei ist $n_\mathrm{max}$ das Minimum aus AP-Sendestreams,
+Stationsstreams und Empfangsstreams, $m_\mathrm{max}=11$ mit LDPC und 9 mit
+BCC, $L$ das Attribut `PsduBytes` (Standard 1500) und $T_\mathrm{O}$ das
+Attribut `Overhead` (Standard 0). PER stammt aus `CalculateMimoRx` des
+Adapters mit dem Precoder $W_n$ der Laufzeit (SVD, MRT oder offene Schleife)
+und der Empfangsleistung
+
+\[
+  P = \int \Phi_\mathrm{tx}(f)\,\mathrm{d}f \cdot 10^{-L_\mathrm{wb}/10}\cdot G_\mathrm{rx},
+\]
+
+dem Integral der HE-Sende-PSD des AP nach Wideband-Verlust und Empfangsgewinn;
+das sind dieselben Eingaben wie im HE-SU-Pfad des Adapters. Bei Gleichstand
+gewinnt die kleinere Streamzahl, dann der kleinere MCS. Solange CFR, Leistung,
+Breite, Guard-Intervall, Codierung und Streamgrenze unverändert sind, wird die
+Wahl wiederverwendet. Ein unbekanntes Ziel oder eine schmalere
+Sendegelegenheit als das CFR-Raster erhält HE-MCS 0 mit einem Stream.
+Steuerrahmen verwenden `ControlMode`; die Tracequelle `Rate` meldet jede neue
+Wahl.
+
+`Configure(adapter, links, precoder)` verbindet den Manager nach der
+Geräteinstallation mit dem Adapter, einer Linkquelle
+(`SionnaIdealRateLink`: CFR auf dem Senderaster, Wideband-Verlust,
+Empfänger-PHY) und dem Precoder. `SvdPrecoder`, `MrtPrecoder` und
+`OpenLoopPrecoder` bilden die Precoder der Beispiele nach; `Evaluate` und
+`Best` sind die statische Bewertung für Tests und Offline-Vergleiche.
+
+Die Performanzbeispiele wählen den Manager mit `rateAdaptation=ideal`. Die
+Runner setzen mit `RATE_CONTROL` beide Pfade gemeinsam: `ideal` verwendet den
+Manager für SU und `IDEAL_CSI` für MU, `minstrel` verwendet Minstrel für SU und
+`STATION_MANAGER` mit fester Gruppe für MU. Ohne `RATE_CONTROL` gelten die
+bisherigen Einzeloptionen. Der SU-Fallback des MU-Schedulers sendet mit dem
+RemoteStationManager des AP und damit mit derselben Klasse wie SU. Die
+Stationen behalten Minstrel für ihre Uplinkrahmen.
+
 ## 6. High-Level-API
 
 ### 6.1 Typen, Besitz und Defaults
@@ -2654,6 +2704,7 @@ Datierte Läufe, Messwerte und Abnahmebelege stehen im
 | `ul-mu-mimo`, `he-ul-mu-mimo-phy-adapter` | UL-ZF/MMSE-Kern, HE-TB-/Triggeradapter, fehlende und nicht gleichzeitige Nutzer |
 | `he-effective-sinr-mapping` | BER-Formen, Inverse, AWGN-Parität von 22 MCS-/Codierungspaaren, SU/MU-Anwendung |
 | `sionna-mimo-csi-feedback` | Givens-Feedback, Quantisierung, CSI-Zeitachse |
+| `sionna-ideal-rate` | ideale SU-Ratenwahl: Rang-1-Kanal wählt NSS 1, gut konditionierter Kanal bei hoher SNR vollen Rang, beide gleich dem Offline-Argmax; gesättigter Lauf auf fester 4×4-CFR mit konstanter Argmax-Rate und PER-Prüfung |
 | `sionna-example-*` | ExampleAsTest-Referenzen: SU-Minimal, SU-Precoding positiv und negativ, Helper-Negativfälle, MU-Vergleich |
 | Python | `tests.test_mimo_data_contract`, `tests.unit_tests`, `tests/test_imports.py`, Werkzeugtests unter `tools/` |
 | Phase 5 | `tools/run_cpu_regressions.py` gegen die versionierten Referenzen unter `data/` |
@@ -2803,8 +2854,9 @@ stehen im Protokoll, Abschnitt 7.20.
 - ns-3.40 führt im TxVector ein LDPC-Kennzeichen für alle Nutzer; eine
   gemischte Codierung je Nutzer (HE-SIG-B erlaubt sie) ist nicht darstellbar.
   Eine Gruppe verwendet deshalb LDPC nur, wenn alle Mitglieder es unterstützen.
-- `IDEAL_CSI` ist Genie-Ratenwahl mit Kenntnis von Kanal, Empfangsgewinn und
-  Fehlermodell der Station.
+- `IDEAL_CSI` und `SionnaIdealRateWifiManager` sind Genie-Ratenwahlen mit
+  Kenntnis von Kanal, Empfangsgewinn und Fehlermodell der Station. Der Manager
+  bewertet eine feste PSDU-Größe statt der tatsächlichen Aggregation.
 - Der SU-Fallback des Schedulers verwendet MRT mit perfekter aktueller CSI,
   auch wenn MU gealterte CSI nutzt. Mit gealterter CSI begünstigt das SU.
 - Die geprüften Fälle der PER-Prüfung im MU-Beispiel liegen bei MCS 5 bei
@@ -2834,7 +2886,9 @@ stehen im Protokoll, Abschnitt 7.20.
 **Vergleichbarkeit der Performanzbeispiele**
 
 - Das MU-Performanzbeispiel verwendet standardmäßig adaptive Gruppen mit
-  `IDEAL_CSI`-Raten; das SU-Performanzbeispiel verwendet Minstrel. Die Option
+  `IDEAL_CSI`-Raten; das SU-Performanzbeispiel verwendet Minstrel.
+  Vergleichbare Ratenwahl ergibt `RATE_CONTROL=ideal` oder
+  `RATE_CONTROL=minstrel` in beiden Runnern (Abschnitt 5.24). Die Option
   `ldpc` gilt im MU-Beispiel für SU und MU (Standard `false`, im SU-Beispiel
   `true`); `config.txt` nennt `suCoding` und `muCoding`. Ohne LDPC fällt MU
   oberhalb von 20 MHz vollständig auf SU zurück. Durchsatzunterschiede
@@ -2869,6 +2923,7 @@ Vom ns-3.40-Verzeichnis:
     ./test.py -s he-effective-sinr-mapping
     ./test.py -s dl-mu-mimo-runtime
     ./test.py -s sionna-mimo-csi-feedback
+    ./test.py -s sionna-ideal-rate
     ./test.py -s sionna-example-sumimo-minimal
     ./test.py -s sionna-example-mimo-helper-configuration-negative
     ./test.py -s sionna-example-mimo-helper-runtime-negative

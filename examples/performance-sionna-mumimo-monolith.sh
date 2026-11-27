@@ -25,6 +25,16 @@ SEED=${SEED:-1}
 RNG_RUN=${RNG_RUN:-1}
 
 # Default topology: 4 AP antennas, 4 one-antenna STAs, NSS=1/user.
+# RATE_CONTROL=ideal|minstrel sets AP SU and MU rate control together (Phase 6.4):
+# ideal -> SionnaIdealRateWifiManager and IDEAL_CSI; minstrel -> Minstrel and
+# STATION_MANAGER with the fixed group. Explicit RATE_ADAPTATION/MU_* override.
+case "${RATE_CONTROL:-}" in
+    ideal) RATE_ADAPTATION=${RATE_ADAPTATION:-ideal}; MU_RATE_CONTROL=${MU_RATE_CONTROL:-ideal-csi} ;;
+    minstrel) RATE_ADAPTATION=${RATE_ADAPTATION:-minstrel}
+              MU_RATE_CONTROL=${MU_RATE_CONTROL:-station-manager}; MU_GROUPING=${MU_GROUPING:-fixed} ;;
+    "") ;;
+    *) echo "RATE_CONTROL must be ideal or minstrel" >&2; exit 2 ;;
+esac
 MU_GROUPING=${MU_GROUPING:-adaptive} # adaptive or fixed
 MU_RATE_CONTROL=${MU_RATE_CONTROL:-ideal-csi} # ideal-csi or station-manager
 PRECODING=${PRECODING:-zf} # zf or rzf; RZF_ALPHA must be supplied for rzf.
@@ -35,7 +45,7 @@ CHANNEL_WIDTH_MHZ=${CHANNEL_WIDTH_MHZ:-20} # HE: 20, 40, 80 or 160.
 CHANNEL=${CHANNEL:-0} # Select the default channel matching the width.
 TX_POWER=${TX_POWER:-20} # Total AP power, shared across four MU streams.
 NOISE_FIGURE_DB=${NOISE_FIGURE_DB:-7}
-RATE_ADAPTATION=${RATE_ADAPTATION:-minstrel} # AP rate policy.
+RATE_ADAPTATION=${RATE_ADAPTATION:-minstrel} # AP rate policy: minstrel, ideal or fixed.
 REVERSE_PATH=${REVERSE_PATH:-reciprocal-he} # reciprocal-he or legacy24; STA uplink policy.
 MCS=${MCS:-9} # Fixed-mode HE MCS 0--9. Native MU scheduler uses BCC.
 LDPC=${LDPC:-false} # LDPC for SU and MU; needed for HE-MCS 10/11 and MU above 20 MHz.
@@ -82,6 +92,7 @@ and STA Minstrel with native aggregation. legacy24 restores legacy TCP ACK data.
 MU_RATE_CONTROL=ideal-csi selects MU MCS 0--9 from the actual group channel.
 AP Minstrel selects SU rates independently; MU uses one stream/user and 800 ns GI.
 For the legacy baseline use MU_GROUPING=fixed MU_RATE_CONTROL=station-manager.
+RATE_CONTROL=ideal|minstrel sets the AP SU and MU rate control as one class.
 RATE_ADAPTATION=fixed MCS=5 selects a fixed AP HE MCS. STA data uses REVERSE_PATH.
 TRANSPORT=udp removes transport ACKs; Wi-Fi ACK/BlockAck exchanges remain.
 

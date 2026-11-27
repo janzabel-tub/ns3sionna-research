@@ -91,6 +91,7 @@ set(SOURCE_FILES
         model/sionna-propagation-loss-model.cc
         model/sionna-spectrum-propagation-loss-model.cc
         model/sionna-dl-mu-mimo-scheduler.cc
+        model/sionna-ideal-rate-wifi-manager.cc
         model/sionna-phased-array-spectrum-propagation-loss-model.cc
         model/cfr-tag.cc
         helper/sionna-mimo-helper.cc
@@ -121,6 +122,7 @@ set(HEADER_FILES
         model/sionna-propagation-loss-model.h
         model/sionna-spectrum-propagation-loss-model.h
         model/sionna-dl-mu-mimo-scheduler.h
+        model/sionna-ideal-rate-wifi-manager.h
         model/sionna-phased-array-spectrum-propagation-loss-model.h
         model/cfr-tag.h
         helper/sionna-mimo-helper.h
@@ -155,6 +157,7 @@ build_lib(
         test/sionna-test-suite.cc
         test/mimo-csi-feedback-test-suite.cc
         test/dl-mu-mimo-runtime-test-suite.cc
+        test/sionna-ideal-rate-test-suite.cc
         test/dl-mu-mimo-ru-test-suite.cc
         test/he-dl-mu-spectrum-ru-test-suite.cc
         test/ul-mu-mimo-link-test-suite.cc

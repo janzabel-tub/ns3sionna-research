@@ -3,6 +3,14 @@
 # Like performance-sionna-tcp.sh, accepts environment defaults and CLI overrides.
 set -euo pipefail
 EXAMPLES_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# RATE_CONTROL=ideal|minstrel selects the AP rate control (Phase 6.4);
+# an explicit RATE_ADAPTATION overrides it.
+case "${RATE_CONTROL:-}" in
+    ideal) RATE_ADAPTATION=${RATE_ADAPTATION:-ideal} ;;
+    minstrel) RATE_ADAPTATION=${RATE_ADAPTATION:-minstrel} ;;
+    "") ;;
+    *) echo "RATE_CONTROL must be ideal or minstrel" >&2; exit 2 ;;
+esac
 NS3_DIR=$(cd -- "$EXAMPLES_DIR/../../.." && pwd)
 
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
@@ -36,6 +44,7 @@ STREAMS is its NSS ceiling (fixed NSS with RATE_ADAPTATION=fixed). STREAMS=0
 uses the antenna count for open-loop and one for SVD. Open-loop stream s uses
 antenna port s; all RX ports remain active. LDPC=true enables all HE MCSs.
 MCS is used only with RATE_ADAPTATION=fixed.
+RATE_CONTROL=ideal uses SionnaIdealRateWifiManager on the AP; RATE_CONTROL=minstrel is the default.
 All packet diagnostics are disabled by default.
 PCAP may produce large files. The default report interval is 100 ms.
 Each count writes stas-N/{throughput_results.csv,summary.csv,config.txt,

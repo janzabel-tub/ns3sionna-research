@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "ns3/sionna-helper.h"
+#include "ns3/sionna-ideal-rate-wifi-manager.h"
 #include "ns3/sionna-mimo-helper.h"
 #include "ns3/ampdu-subframe-header.h"
 #include "ns3/wifi-module.h"
@@ -912,7 +913,15 @@ RunSimulation(  const std::string environment,
 
     const std::string wifiManager = rate_adaptation == "fixed" ? "ConstantRate" : "MinstrelHt";
     uint32_t rtsThreshold = 999999; // disabled even for large A-MPDU
-    if (rate_adaptation == "fixed")
+    if (rate_adaptation == "ideal")
+    {
+        // AP SU rates (including the MU scheduler's SU fallback) from ideal CSI
+        // with the shared rate score; configured below once the devices exist.
+        wifi.SetRemoteStationManager("ns3::SionnaIdealRateWifiManager",
+                                     "ControlMode", StringValue("OfdmRate24Mbps"),
+                                     "RtsCtsThreshold", UintegerValue(rtsThreshold));
+    }
+    else if (rate_adaptation == "fixed")
     {
         wifi.SetRemoteStationManager("ns3::" + wifiManager + "WifiManager",
                                      "DataMode",
@@ -957,12 +966,13 @@ RunSimulation(  const std::string environment,
                 "Ssid",        SsidValue(ssid),
                 "ActiveProbing", BooleanValue(true));
     staDevices = staWifi.Install(spectrumPhy, mac, wifiStaNodes);
-    // The native MU scheduler constructs BCC TxVectors. Advertise HE 0--9 only;
-    // retain the AP's complete mode list for Minstrel's 12-entry HE group table.
-    for (uint32_t i = 0; i < staDevices.GetN(); ++i)
-        DynamicCast<HePhy>(DynamicCast<WifiNetDevice>(staDevices.Get(i))->GetPhy()
-                              ->GetPhyEntity(WIFI_MOD_CLASS_HE))
-            ->SetMaxSupportedMcsIndexPerSs(9);
+    // BCC allows HE-MCS 0--9. Without LDPC advertise HE 0--9 only; retain the
+    // AP's complete mode list for Minstrel's 12-entry HE group table.
+    if (!g_options.ldpc)
+        for (uint32_t i = 0; i < staDevices.GetN(); ++i)
+            DynamicCast<HePhy>(DynamicCast<WifiNetDevice>(staDevices.Get(i))->GetPhy()
+                                  ->GetPhyEntity(WIFI_MOD_CLASS_HE))
+                ->SetMaxSupportedMcsIndexPerSs(9);
 
     NetDeviceContainer apDevices;
     mac.SetType("ns3::ApWifiMac",
@@ -1125,6 +1135,32 @@ RunSimulation(  const std::string environment,
     auto provider = SionnaMimoHelper(mimo).CreateCacheSnapshotProvider(
         propagationCache, wifiApNode.Get(0), wifiStaNodes);
     const auto apDevice = DynamicCast<WifiNetDevice>(apDevices.Get(0));
+    if (rate_adaptation == "ideal")
+    {
+        auto manager = DynamicCast<SionnaIdealRateWifiManager>(apDevice->GetRemoteStationManager());
+        Require(bool(manager), "rateAdaptation=ideal did not install SionnaIdealRateWifiManager");
+        std::map<Mac48Address, Ptr<WifiNetDevice>> stations;
+        for (uint32_t i = 0; i < staDevices.GetN(); ++i)
+        {
+            auto device = DynamicCast<WifiNetDevice>(staDevices.Get(i));
+            stations.emplace(device->GetMac()->GetAddress(), device);
+        }
+        auto apMobility = wifiApNode.Get(0)->GetObject<MobilityModel>();
+        // One-antenna stations: MRT, the same precoder as the SU fallback.
+        manager->Configure(
+            spectrumLossModel,
+            [propagationCache, apMobility, stations](Mac48Address address)
+                -> std::optional<SionnaIdealRateLink> {
+                const auto station = stations.find(address);
+                if (station == stations.end())
+                    return std::nullopt;
+                auto sta = station->second->GetNode()->GetObject<MobilityModel>();
+                return SionnaIdealRateLink{propagationCache->GetPropagationChannelMatrix(apMobility, sta),
+                                           propagationCache->GetPropagationLoss(apMobility, sta),
+                                           station->second->GetPhy()};
+            },
+            &SionnaIdealRateWifiManager::MrtPrecoder);
+    }
     if (numStas == 1)
     {
         g_singleUserCache = propagationCache;
@@ -1266,6 +1302,8 @@ RunSimulation(  const std::string environment,
            << "\neffectiveSinrModel=MEAN_UNCODED_BER\nreceiver=LINEAR_MMSE"
            << "\nnormalization=UNIT_AVERAGE_PAIR_POWER\nrateAdaptation=" << rate_adaptation
            << "\nmcs=" << (rate_adaptation == "fixed" ? std::to_string(mcs) : "adaptive")
+           << "\napSuRateControl=" << (rate_adaptation == "ideal" ? "SionnaIdealRateWifiManager (MRT, ideal CSI)"
+               : rate_adaptation == "fixed" ? "ConstantRateWifiManager" : "MinstrelHtWifiManager")
            << "\nstreamsMeaning="
            << (numStas == 1 ? "single-user MRT baseline" : g_options.muGrouping == "adaptive"
                ? "one per STA; actual eligible group of 2..N on full-band RU" : "one per STA; strict configured group on full-band RU")
@@ -1406,7 +1444,8 @@ main(int argc, char* argv[])
     cmd.AddValue("fixedCoherenceTimeMs", "Fixed cache coherence in ms; 0 uses dynamic value", coherenceMs);
     cmd.AddValue("dataRate", "Offered application load in Mb/s PER STATION", dataRate);
     addString("transport", "tcp (default) or udp; continuously-on downlink load", g_options.transport);
-    addString("rateAdaptation", "minstrel (AP HE MCS 0--9), or fixed; STA policy follows reversePath", rateAdaptation);
+    addString("rateAdaptation", "minstrel, ideal (SionnaIdealRateWifiManager on the AP), or fixed; "
+              "STA policy follows reversePath", rateAdaptation);
     addString("reversePath", "reciprocal-he (STA HE Minstrel, reciprocal CFR), or legacy24", g_options.reversePath);
     cmd.AddValue("mcs", "HE MCS for rateAdaptation=fixed, 0--9; ignored by Minstrel", mcs);
     addString("tcpVariant", "TCP congestion-control TypeId", g_options.tcpVariant);
@@ -1445,7 +1484,8 @@ main(int argc, char* argv[])
     {
         Require(minStas >= 1 && minStas <= maxStas && maxStas <= 8,
                 "station counts must satisfy 1 <= sim_min_stas <= sim_max_stas <= 8");
-        Require(rateAdaptation == "fixed" || rateAdaptation == "minstrel", "rateAdaptation must be fixed or minstrel");
+        Require(rateAdaptation == "fixed" || rateAdaptation == "minstrel" || rateAdaptation == "ideal",
+                "rateAdaptation must be fixed, minstrel or ideal");
         Require(mcs <= (g_options.ldpc ? 11 : 9) && seed > 0 && g_options.run > 0 && dataRate > 0,
                 "BCC allows HE-MCS 0--9 (LDPC 0--11); seed, RNG run and data rate must be positive");
         if (!g_options.ldpc && g_options.channelWidthMhz > 20)
