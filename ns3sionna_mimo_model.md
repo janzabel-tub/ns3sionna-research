@@ -119,7 +119,7 @@ Small-Scale-Fading und der skalare Wideband-Verlust bestimmt die Referenz-SNR.
 | 4 | MU-MIMO: Snapshot, festes/ZF/RZF-Precoding, HE-DL-MU-PHY, Laufzeit-CSI, Downlink-Scheduler, UL-Kern und HE-TB-Adapter | im dokumentierten Umfang abgeschlossen; UL ohne Trigger-Scheduler |
 | 5 | Kalibrierpilot, Kanal- und Cachestudien, R1–R6 Reproduzierbarkeit und Backends | im dokumentierten Umfang abgeschlossen |
 | nach 5 | allgemeine BER-Abbildung (5.20), reziproker HE-Rückkanal (5.21), adaptive MU-Gruppierung und ideale MU-Raten (5.22), HE-Kanäle bis 160 MHz, UDP-Transport | implementiert |
-| 6 | MU-MIMO-Realismus und faire SU/MU-Vergleiche | 6.1–6.5 abgeschlossen; 6.6–6.9 geplant, siehe Verbesserungsplan |
+| 6 | MU-MIMO-Realismus und faire SU/MU-Vergleiche | 6.1–6.5 abgeschlossen; 6.6–6.11 geplant, siehe Verbesserungsplan |
 
 Abnahmekriterien und Belege je Unterphase stehen im
 [Protokoll](doc/mimo-entwicklung-und-validierung.md).
@@ -2926,9 +2926,10 @@ Ratenwahlklasse für SU und MU, Abschnitt 5.24) und 6.5 (senderbezogener
 Adapterzustand, SU-Fallback mit CSI zu $t_\mathrm{csi}$), dazu der
 Codierungspatch für HE-Empfänger (Abschnitt 5.23). Offen sind quantisierte
 MU-Rückmeldung, Sounding-Overhead mit gealterter CSI, ein SNR-basierter
-MMSE-Precoder und das Phasenbeispiel 6.9.
-UL-MU im Simulationsablauf, Mehrantennen-Stationen im MU-Betrieb und EHT
-bleiben danach offen.
+MMSE-Precoder, Mehrantennen-Stationen mit mehreren Streams je Station (6.9),
+mehrere APs (6.10) und das Phasenbeispiel 6.11.
+UL-MU im Simulationsablauf, strahlmusterabhängige Interferenz, koordinierte
+Multi-AP-Verfahren und EHT bleiben danach offen.
 
 ## 9. Ausführung
 

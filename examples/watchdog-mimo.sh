@@ -24,20 +24,23 @@ SERVER_DIR="$EXAMPLES_DIR/../model/ns3sionna"
 RUNNER="$EXAMPLES_DIR/performance-sionna-mumimo-monolith.sh"
 
 # ═══ SWEEP - one simulation per combination of these lists ═════════════════════
-# Placements: "scenario|AP x,y,z|STA x,y,z;x,y,z;...|label" (one STA entry per
-# station). scenario loads models/<scenario>/<scenario>.xml. Empty positions use
-# the scene default (apartment: random STAs in the AP room). label is metadata.
-# Comments: mean SNR of a 2-s test run with ideal rates, 1 -> 4 AP antennas (MRT).
-# Below -82 dBm received power ns-3 drops the preamble, so beacons, association
-# and data all fail; beamforming cannot help there.
+# Placements: "scenario|AP x,y,z|STAs|label". STAs is "x,y,z;x,y,z;..." (one entry
+# per station), "arc:radius,startDeg,endDeg[,z]" (stations side by side on an arc
+# around the AP, spread evenly for every station count) or empty (scene default;
+# apartment: random STAs in the AP room). scenario loads
+# models/<scenario>/<scenario>.xml; label only goes to the metadata.
+# Apartment STAs must lie in the wall-free areas used by performance-sionna-tcp.cc:
+# zone 0 AP room x -2.9..-0.7, y 0.5..3.0 | zone 1 room with door x -5..-4, y 3.0 |
+# zone 2 room without door x -4.5, y 0.6..2.0 (z 1.6 in all three).
+# Comments: mean SNR of 2-s test runs with ideal rates, 1 -> 4 AP antennas (MRT).
 PLACEMENTS=(
-    "apartment|-1,0.5,1.5|-2,1.5,1.6|los"      # AP room, line of sight, 1.4 m: 20 dBm 47 -> 59 dB
-    "apartment|-1,0.5,1.5|-5,6,1.6|nlos"       # 6.8 m, no LoS: 20 dBm no link (-83 dBm); 30 dBm 19 -> 29 dB
-    # More NLoS spots measured the same way:
-    # "apartment|-1,0.5,1.5|-2.5,6.5,1.6|nlos" # 6.2 m: 20 dBm 23 -> 24 dB; 30 dBm 33 -> 35 dB
-    # "apartment|-1,0.5,1.5|-4.5,1.3,1.6|nlos" # next room, 3.6 m: 20 dBm 47 -> 49 dB
-    # "munich|8.5,21,27|45,90,1.5|los"         # roof AP, street STA; munich.xml does not load yet
+    "apartment|-1,0.5,1.5|-2,1.5,1.6|los"      # zone 0, AP room, 1.4 m: 20 dBm 47 -> 59 dB
+    "apartment|-1,0.5,1.5|-4.5,3,1.6|nlos"     # zone 1, room with door, 4.3 m
+    "apartment|-1,0.5,1.5|-4.5,1.3,1.6|nlos"   # zone 2, room without door, 3.6 m: 20 dBm 47 -> 49 dB
+    # "apartment|-1,0.5,1.5|arc:1.5,95,175,1.6|arc"  # station sweep: STAs side by side, AP room
+    # "munich|8.5,21,27|45,90,1.5|los"         # roof AP, street STA
 )
+CHECK_APARTMENT_AREAS=true      # false: allow apartment STAs outside the areas above
 RATE_CONTROLS=(ideal minstrel)  # ideal: SionnaIdealRateWifiManager | minstrel: Minstrel-HT
 TX_POWERS=(20 30)               # total transmit power per device, dBm
 SPEEDS=(0)                      # STA random-walk speed, m/s; 0 = static
@@ -45,6 +48,9 @@ COHERENCE_TIMES=(0)             # Sionna cache coherence time, ms; 0 = dynamic
 AP_ANTENNAS=(1 2 3 4 5 6 7 8)   # 1 = SISO; 1 STA: MRT; 2+ STAs: MU ZF/RZF
 NUM_STAS=(1)                    # one-antenna STAs, 1..8; needs AP antennas >= STAs
 SEEDS=(1)                       # shared ns-3/Sionna seed
+# Station sweep (replaces performance-sionna-mumimo-sta-sweep.sh): the arc
+# placement with AP_ANTENNAS=(8) NUM_STAS=(1 2 3 4 5 6 7 8); ARRAY_ROWS=2 gives
+# its former 2x4 array.
 
 # ═══ FIXED SETTINGS - identical for every run ══════════════════════════════════
 export TRANSPORT=udp            # udp: saturated downlink, no transport ACKs | tcp
@@ -92,6 +98,21 @@ OUTPUT_BASE=${OUTPUT_BASE:-"$NS3_DIR/results/mumimo-monolith/$(date +%Y%m%d_%H%M
 
 say() { printf '[watchdog] %s\n' "$*"; }
 die() { printf '[watchdog] error: %s\n' "$*" >&2; exit 2; }
+arc_positions() {  # AP "x,y,z", "radius,startDeg,endDeg[,z]", count -> "x,y,z;..."
+    LC_ALL=C awk -v ap="$1" -v arc="$2" -v n="$3" 'BEGIN {
+        split(ap, a, ","); split(arc, r, ","); z = (r[4] == "" ? 1.6 : r[4])
+        for (i = 0; i < n; i++) {
+            t = (r[2] + (r[3] - r[2]) * (i + 0.5) / n) * atan2(0, -1) / 180
+            printf "%s%.3f,%.3f,%s", (i ? ";" : ""), a[1] + r[1] * cos(t), a[2] + r[1] * sin(t), z
+        }
+    }'
+}
+in_apartment_area() {  # "x,y,z" inside one of the three verified apartment zones?
+    LC_ALL=C awk -v p="$1" 'BEGIN { split(p, c, ","); x = c[1]; y = c[2]; e = 1e-3
+        exit !((x >= -2.9-e && x <= -0.7+e && y >= 0.5-e && y <= 3.0+e) ||
+               (x >= -5.0-e && x <= -4.0+e && y >= 3.0-e && y <= 3.0+e) ||
+               (x >= -4.5-e && x <= -4.5+e && y >= 0.6-e && y <= 2.0+e)) }'
+}
 
 case ${1:-} in
     --help|-h)
@@ -141,14 +162,26 @@ for placement in "${PLACEMENTS[@]}"; do
         say "skip $stas STAs with $antennas AP antennas: MU needs one AP antenna per STA"
         continue
     fi
-    if [[ -n $sta ]]; then
-        IFS=';' read -r -a sta_list <<< "$sta"
+    sta_now=$sta
+    if [[ $sta == arc:* ]]; then
+        [[ ${sta#arc:} =~ ^[0-9.]+,-?[0-9.]+,-?[0-9.]+(,[0-9.]+)?$ && -n $ap ]] ||
+            die "PLACEMENTS entry $p: use arc:radius,startDeg,endDeg[,z] with an AP position as centre"
+        sta_now=$(arc_positions "$ap" "${sta#arc:}" "$stas")
+    fi
+    if [[ -n $sta_now ]]; then
+        IFS=';' read -r -a sta_list <<< "$sta_now"
         ((${#sta_list[@]} == stas)) ||
-            die "PLACEMENTS entry $p has ${#sta_list[@]} STA position(s) but NUM_STAS has $stas; give one per STA or leave STA positions empty"
+            die "PLACEMENTS entry $p has ${#sta_list[@]} STA position(s) but NUM_STAS has $stas; give one per STA, use arc: or leave STA positions empty"
+        if [[ $scene == apartment && $CHECK_APARTMENT_AREAS == true ]]; then
+            for position in "${sta_list[@]}"; do
+                in_apartment_area "$position" ||
+                    die "PLACEMENTS entry $p: STA $position is outside the wall-free apartment zones listed above PLACEMENTS; move it or set CHECK_APARTMENT_AREAS=false"
+            done
+        fi
     fi
     for seed in "${SEEDS[@]}"; do
         name="${scene}-p${p}_${rate}_${power}dBm_${speed}mps_ct${ct}ms_1AP${antennas}_${stas}STA1_s${seed}"
-        RUNS+=("$name|$scene|$p|$label|$ap|$sta|$rate|$power|$speed|$ct|$antennas|$stas|$seed")
+        RUNS+=("$name|$scene|$p|$label|$ap|$sta_now|$rate|$power|$speed|$ct|$antennas|$stas|$seed")
     done; done; done; done; done; done; done
 done
 ((${#RUNS[@]})) || die "no runs planned; check the SWEEP lists"

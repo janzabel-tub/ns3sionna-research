@@ -14,6 +14,8 @@ Make the DL MU-MIMO results defensible as research results, in this order:
    coding, guard interval, CSI used by the SU fallback).
 3. Add the two missing realism effects with the largest expected impact:
    quantized MU feedback, and sounding airtime with the CSI age it causes.
+4. Support every reasonable combination of APs, STAs, antennas and streams per
+   STA with minimal code (6.9, 6.10).
 
 Everything else stays out of scope (see the end of this plan).
 
@@ -36,6 +38,9 @@ These follow the workspace `README.md`:
   behavior that would change existing references is opt-in. A defect fix may
   change references; the change is then justified in the commit and the
   protocol.
+- Unsupported settings fail when the run is configured, with a message that
+  names the limit and the option to change. The README lists these limits for
+  agents (Context7 indexes the README).
 - Every subphase keeps the existing suites green: `sionna`, `dl-mu-mimo-ru`,
   `he-dl-mu-spectrum-ru`, `dl-mu-mimo-runtime`, `ul-mu-mimo`,
   `he-ul-mu-mimo-phy-adapter`, `he-effective-sinr-mapping`,
@@ -64,7 +69,9 @@ These follow the workspace `README.md`:
 | 6.6 | Quantized MU feedback | L | 6.5 |
 | 6.7 | Sounding airtime and sounding-driven CSI age | L | 6.6 |
 | 6.8 | SNR-aware MMSE precoder | S | 6.3 |
-| 6.9 | Phase example and end-to-end comparison | M | 6.1–6.8 |
+| 6.9 | Multi-antenna stations and several streams per station | L | 6.8 |
+| 6.10 | Several APs | M | 6.9 |
+| 6.11 | Phase example and end-to-end comparison | M | 6.1–6.10 |
 
 ---
 
@@ -341,7 +348,114 @@ stay unchanged.
 **Files.** `model/dl-mu-mimo-link-model.{h,cc}`, `model/dl-mu-mimo-runtime.{h,cc}`,
 tests, docs.
 
-### 6.9 Phase example and end-to-end comparison
+### 6.9 Multi-antenna stations and several streams per station
+
+**Problem.** Every station has one antenna and receives one stream. The Sionna
+server traces one TX array and one RX array for all nodes of a run, so a run
+cannot mix antenna counts (for example 8 AP and 4 STA antennas). The MU
+monolith therefore cannot run N×M links or MU users with several streams, and
+SU N×N still needs the separate SU monolith.
+
+**Scope (minimal; extend existing classes, no new ones).**
+
+- Antennas per node. The server keeps its single TX and RX array, both set to
+  the largest node array of the run. `SionnaPropagationCache` cuts every
+  directed CFR to the ports of its sender and receiver, taking the centred
+  sub-array (middle rows and columns) so the phase centre stays at the node.
+  One map `nodeId -> (rows, columns)`; nodes without an entry use the largest
+  array. First step: check whether the pinned Sionna RT supports arrays per
+  device; if it does, use that and skip the cutting.
+- MU precoder with per-user streams. User $u$ has $N_{r,u}$ antennas and
+  $n_u\le\min(N_{r,u},4)$ streams. Its receive combiner $G_u[k]$ holds the first
+  $n_u$ left singular vectors of $H_u[k]$. The rows $G_u^H[k]H_u[k]$ of all
+  users are stacked, and the existing ZF, RZF or MMSE precoder is applied to the
+  stacked $\sum_u n_u\times N_t$ channel. With $N_{r,u}=1$ this is today's
+  precoder exactly. Constraint: $\sum_u n_u\le\min(N_t,8)$.
+- Receiver. User $u$ detects its $n_u$ streams with LMMSE over its $N_{r,u}$
+  antennas; the other users' streams $H_uW_{-u}$ enter the interference
+  covariance. The per-stream SINRs go into the existing effective-SINR mapping,
+  which already handles several streams for SU.
+- Scheduler and rates. All STAs of a run use the configured `streams`; grouping
+  still only chooses users. Ideal-CSI rates are chosen per user for its $n_u$,
+  and the TxVector carries the per-user NSS through ns-3.40's
+  `WifiTxVector::SetNss(nss, staId)`.
+- SU path. One multi-antenna STA uses SVD with `streams` streams; MRT stays for
+  one RX antenna. `precoding=open-loop` adds the unprecoded baseline (stream
+  $s$ on antenna $s$). The scheduler's SU fallback uses SVD instead of MRT for
+  multi-antenna STAs. The STA uplink stays at one stream.
+- Monolith and watchdog: `staAntennaCount` 1–8 (equal for all STAs of a run),
+  `streams` per STA, watchdog list `STA_ANTENNAS`, run name `<n>STA<antennas>`.
+
+**Limits and their error messages.** Each limit is checked when the run is
+configured. The message names the limit and the option to change, for example
+"streams=3 exceeds staAntennaCount=2". Checked limits: `streams` > STA antennas;
+more than 4 streams per MU user (802.11ax); total MU streams > AP antennas or
+> 8; a node array larger than the traced array.
+
+**Acceptance.**
+
+- With one RX antenna per STA, all existing MU references are byte-identical
+  (ZF, RZF, MMSE; fixed and adaptive grouping).
+- Cutting returns exactly the selected rows and columns of the traced CFR. One
+  live comparison against a direct trace of the sub-array is documented with
+  its tolerance.
+- Two 2-antenna users with 2 streams each on a 4-antenna AP: residual
+  inter-user interference below 1e-10 with ZF, per-stream SINR equal to an
+  independent NumPy reference within 1e-9.
+- With one STA, the MU monolith reproduces the SU monolith's 1×1 … 8×8 SVD
+  antenna sweep within run-to-run noise.
+- Every limit above has a test that checks its error text.
+
+**Files.** `model/sionna-propagation-cache.{h,cc}`,
+`model/dl-mu-mimo-link-model.{h,cc}`, `model/dl-mu-mimo-runtime.{h,cc}`,
+`model/he-dl-mu-mimo-link-abstraction.{h,cc}`,
+`model/sionna-dl-mu-mimo-scheduler.{h,cc}`,
+`model/sionna-ideal-rate-wifi-manager.cc`, `helper/sionna-mimo-helper.{h,cc}`,
+MU monolith and runner, `watchdog-mimo.sh`, tests, docs. The server changes
+only if Sionna RT offers arrays per device.
+
+### 6.10 Several APs
+
+**Problem.** Both monoliths have one AP. Multi-AP studies (co-channel
+interference, cell edges, larger scenarios) need several BSSs in one run. The
+adapter keeps its state per transmitter since 6.5, but no example installs
+more than one AP.
+
+**Scope (minimal).**
+
+- MU monolith option `numAps`: one SSID and one `InstallDownlink` per AP, all
+  APs on one channel. AP positions are a `;` list. STAs are listed in AP
+  order: with $n$ = `numStas`/`numAps`, AP $k$ serves STAs $kn$ to
+  $(k+1)n-1$.
+- The SU fallback and the one-STA MRT hook set their precoder per transmitter
+  node (`SetPrecodingMatrix(txNodeId, W)`); the reciprocal reverse path is
+  configured per AP, unless 6.9's antennas per node already make it
+  unnecessary.
+- Outputs: `config.txt` records each STA's AP; the throughput CSV stays as is.
+- Watchdog: several AP positions per placement; run name
+  `<APs>AP<antennas>_<STAs>STA<antennas>`, where `<STAs>` is the total.
+- Interference between BSSs keeps today's scalar model (see out of scope).
+
+**Limits and their error messages.** `numStas` not divisible by `numAps`;
+number of AP positions ≠ `numAps`; more than 8 STAs per AP, or more STAs per
+AP than AP antennas for a fixed MU group.
+
+**Acceptance.**
+
+- `numAps=1` reproduces the current outputs byte-identically.
+- Two APs that cannot hear each other: each BSS reaches its single-BSS
+  throughput within run-to-run noise. Two co-channel APs close together: the
+  BSSs share airtime.
+- MU groups contain only the STAs of their own AP (scheduler diagnostics).
+- Every limit above has a test that checks its error text.
+
+**Files.** MU monolith and runner, `watchdog-mimo.sh`,
+`model/sionna-propagation-cache.cc` if the reciprocal setup needs it, tests,
+docs. Large scenarios (for example 10 APs and 40 STAs) then need only explicit
+positions; their cost grows with the number of node pairs and is not an
+acceptance target.
+
+### 6.11 Phase example and end-to-end comparison
 
 **Scope.**
 
@@ -365,7 +479,6 @@ tests, docs.
 ## Out of scope (later work)
 
 - UL MU-MIMO in the simulation runtime (trigger scheduler, BSRP/BSR, HE TB data).
-- Multi-antenna stations in MU (block diagonalization, NSS > 1 per user).
 - OFDMA mixed with MU-MIMO; RUs smaller than the full band.
 - Per-antenna power constraint.
 - EHT (802.11be) MU.
@@ -385,3 +498,5 @@ tests, docs.
 - 6.7: core patch or analytic accounting, if ns-3.40 cannot represent the
   sounding sequence natively.
 - Any change to the `sionna-venv` environment, and any run on ai1.
+- 6.9: whether to delete the SU monolith and the antenna sweep once the MU
+  monolith reproduces them.

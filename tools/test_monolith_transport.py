@@ -33,18 +33,12 @@ class TransportTest(unittest.TestCase):
             self.assertEqual(self.dry_run(runner, '--transport=tcp', TRANSPORT='udp')[0]['--transport'], 'tcp')
 
     def test_udp_reaches_every_sweep_case(self):
-        for runner in ('performance-sionna-sumimo-antenna-sweep.sh',
-                       'performance-sionna-mumimo-sta-sweep.sh'):
-            commands = self.dry_run(runner, TRANSPORT='udp')
-            self.assertEqual(len(commands), 8)
-            self.assertTrue(all(command['--transport'] == 'udp' for command in commands))
-            for n, command in enumerate(commands, 1):
-                if 'antenna-sweep' in runner:
-                    self.assertEqual(command['--antennaCount'], str(n))
-                    self.assertEqual(command['--streams'], str(n))
-                else:
-                    self.assertEqual(command['--sim_min_stas'], str(n))
-                    self.assertEqual(command['--antennaCount'], '8')
+        commands = self.dry_run('performance-sionna-sumimo-antenna-sweep.sh', TRANSPORT='udp')
+        self.assertEqual(len(commands), 8)
+        self.assertTrue(all(command['--transport'] == 'udp' for command in commands))
+        for n, command in enumerate(commands, 1):
+            self.assertEqual(command['--antennaCount'], str(n))
+            self.assertEqual(command['--streams'], str(n))
 
     def test_native_rejects_invalid_transport_before_server_or_output(self):
         for family in ('mimo', 'mumimo'):

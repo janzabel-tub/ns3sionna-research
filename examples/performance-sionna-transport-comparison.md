@@ -26,6 +26,10 @@ TRANSPORT=udp BUILD=true START_SERVER=true RT_FAST=false MAX_RETRIES=0 \
   bash contrib/sionna/examples/performance-sionna-mumimo-sta-sweep.sh
 ```
 
+That station-sweep script was removed on 30 November 2026 (last version in
+commit `cd31f73`). The station sweep is now a preset of `watchdog-mimo.sh`;
+it places the STAs on an arc instead of randomly.
+
 The MU runner starts and stops its own server for each case. Use a new output directory for every sweep.
 Explicit `BUILD=true` or `false` also avoids an unrelated `BUILD` value inherited
 from a Conda compiler environment.
