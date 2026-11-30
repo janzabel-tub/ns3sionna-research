@@ -32,13 +32,18 @@ RUNNER="$EXAMPLES_DIR/performance-sionna-mumimo-monolith.sh"
 # Apartment STAs must lie in the wall-free areas used by performance-sionna-tcp.cc:
 # zone 0 AP room x -2.9..-0.7, y 0.5..3.0 | zone 1 room with door x -5..-4, y 3.0 |
 # zone 2 room without door x -4.5, y 0.6..2.0 (z 1.6 in all three).
-# Comments: mean SNR of 2-s test runs with ideal rates, 1 -> 4 AP antennas (MRT).
+# Comments: mean SNR at 20 dBm in 2-s test runs, ideal rates, 1 -> 4 -> 8 AP antennas
+# (MRT). Below -82 dBm received power ns-3 drops the preamble, so beacons,
+# association and data fail; beamforming cannot help there.
 PLACEMENTS=(
-    "apartment|-1,0.5,1.5|-2,1.5,1.6|los"      # zone 0, AP room, 1.4 m: 20 dBm 47 -> 59 dB
-    "apartment|-1,0.5,1.5|-4.5,3,1.6|nlos"     # zone 1, room with door, 4.3 m
-    "apartment|-1,0.5,1.5|-4.5,1.3,1.6|nlos"   # zone 2, room without door, 3.6 m: 20 dBm 47 -> 49 dB
+    "apartment|-1,0.5,1.5|-2,1.5,1.6|los"      # zone 0, AP room, 1.4 m: 47 -> 59 dB
+    "apartment|-1,0.5,1.5|-4.5,3,1.6|nlos"     # zone 1, room with door, 4.3 m: 38 -> 45 -> 50 dB
+    "apartment|-1,0.5,1.5|-4.5,1.3,1.6|nlos"   # zone 2, room without door, 3.6 m: 47 -> 49 dB
     # "apartment|-1,0.5,1.5|arc:1.5,95,175,1.6|arc"  # station sweep: STAs side by side, AP room
-    # "munich|8.5,21,27|45,90,1.5|los"         # roof AP, street STA
+    # Munich (run it on its own with TX_POWERS=(20)); AP on a roof, STA in the street, LoS:
+    # "munich|8.5,21,27|30,60,1.5|los"         # 51 m: 18 -> 24 dB (1 -> 8), 31 -> 75 Mb/s
+    # LoS spots measured at 20 dBm: (25,30,1.5) 32 m 21 -> 33 dB; (20,45,1.5) 37 m
+    # 25 -> 31 dB; (60,21,1.5) 57 m and (45,90,1.5) 82 m: no link (30 dBm: 14 -> 23 dB).
 )
 CHECK_APARTMENT_AREAS=true      # false: allow apartment STAs outside the areas above
 RATE_CONTROLS=(ideal minstrel)  # ideal: SionnaIdealRateWifiManager | minstrel: Minstrel-HT
