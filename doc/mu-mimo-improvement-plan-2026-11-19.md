@@ -49,13 +49,19 @@ These follow the workspace `README.md`:
 
 ## Validation environment
 
-- Local CPU machine: the existing ns-3.40 build under `ns-3.40/build`, 8 cores,
-  conda env `sionna-venv` (matplotlib available for the PDF).
+- Builds, tests and live runs: the GPU server ai1, in the user's existing
+  checkout `~/ns-allinone-3.40/ns-3.40` on `feature/su-mimo-minimal`. Commit
+  locally, push to the GitHub remote, then `git pull --ff-only` on ai1. Never
+  create separate working copies on ai1. ai1 is shared: check `nvidia-smi` and
+  `htop` before long runs; temporary outputs go to `/tmp` and are removed.
+- Local machine: editing, docs and the PDF (8 cores, conda env `sionna-venv`). A
+  `CMakeLists.txt` change triggers a full local rebuild of more than an hour,
+  so builds run on ai1.
+- Live sweeps use `examples/watchdog-mimo.sh` (`--help` lists every setting).
 - `sionna-venv` currently has Sionna 2.0.1, while the repository pins 2.2.0.
   All acceptance tests below use the deterministic fixed-CFR path or frozen
   CFR data and do not need ray tracing. If a subphase needs a live RT run, I
   ask before changing the user's environment.
-- The remote GPU server ai1 is used only when the user asks for it.
 
 ## Overview
 
@@ -497,6 +503,6 @@ acceptance target.
   cause.
 - 6.7: core patch or analytic accounting, if ns-3.40 cannot represent the
   sounding sequence natively.
-- Any change to the `sionna-venv` environment, and any run on ai1.
+- Any change to the `sionna-venv` environment, and long runs on the shared ai1.
 - 6.9: whether to delete the SU monolith and the antenna sweep once the MU
   monolith reproduces them.
