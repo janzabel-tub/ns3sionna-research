@@ -2971,9 +2971,12 @@ ergänzt:
 
 Die Sionna-gestützten Performanzbeispiele, ihre Shellrunner, Sweeps und
 Optionen (Gruppierung, Ratenwahl, Rückkanal, Transport) sind in
-`examples/performance-sionna-mumimo-monolith.md`,
-`examples/performance-sionna-mimo.md` und
+`examples/performance-sionna-mumimo-monolith.md` und
 `examples/performance-sionna-transport-comparison.md` beschrieben.
+Sweeps über Szenarien, Ratenwahl, Sendeleistung und Antennenzahl steuert
+`examples/watchdog-mimo.sh`; `--help` listet alle Einstellungen. Mit einer
+Station akzeptiert das MU-Performanzbeispiel `antennaCount=1` als
+SISO-Referenz und 2 bis 8 AP-Antennen mit MRT.
 
 Phase 5 im dokumentierten CPU-Environment, jeweils mit neuem Ausgabeordner:
 

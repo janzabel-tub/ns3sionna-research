@@ -369,8 +369,14 @@ tests, docs.
 - OFDMA mixed with MU-MIMO; RUs smaller than the full band.
 - Per-antenna power constraint.
 - EHT (802.11be) MU.
-- Receiver channel-estimation error; spatial covariance of external
-  interference.
+- Receiver channel-estimation error.
+- Beam-pattern-aware interference: PPDUs of other transmitters (other BSSs,
+  overheard MU PPDUs) reach a receiver as scalar interference after detection,
+  with equal power per transmit antenna instead of their precoder's beam
+  pattern; their spatial and frequency covariance is not modelled. Dense
+  multi-AP beamforming studies need this.
+- Coordinated multi-AP: coordinated beamforming/nulling, joint transmission,
+  coordinated spatial reuse, and any scheduling across BSSs.
 
 ## Decisions reserved for the user
 

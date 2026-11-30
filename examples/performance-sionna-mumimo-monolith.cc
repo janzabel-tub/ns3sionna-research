@@ -6,8 +6,9 @@
 * Author: Yannik Pilz <y.pilz@campus.tu-berlin.de>
 */
 
-// One 2--8-antenna AP, one TCP downlink per single-antenna STA. A one-STA run
-// uses MRT as a SU baseline; runs with 2--8 STAs use a fixed full-band MU group.
+// One 1--8-antenna AP, one TCP downlink per single-antenna STA. A one-STA run
+// uses MRT as a SU baseline (SISO with one AP antenna); runs with 2--8 STAs use
+// a full-band MU group.
 // Traffic, placement, mobility, flags and reports follow the MIMO monolith.
 #include <algorithm>
 #include <chrono>
@@ -842,8 +843,10 @@ RunSimulation(  const std::string environment,
 
     SpectrumWifiPhyHelper spectrumPhy, apPhy;
     SionnaMimoConfiguration mimo;
-    mimo.mode = numStas == 1 ? SionnaMimoMode::SU_MIMO_SPATIAL_MULTIPLEXING
-                             : SionnaMimoMode::MU_MIMO;
+    const bool siso = g_options.antennaCount == 1; // only with one STA (checked in main)
+    mimo.mode = numStas > 1 ? SionnaMimoMode::MU_MIMO
+              : siso        ? SionnaMimoMode::SISO
+                            : SionnaMimoMode::SU_MIMO_SPATIAL_MULTIPLEXING;
     mimo.effectiveSinrModel = SionnaMimoEffectiveSinrModel::MEAN_UNCODED_BER;
     mimo.txArray.numRows = g_options.arrayRows;
     mimo.txArray.numColumns = g_options.antennaCount / g_options.arrayRows;
@@ -853,7 +856,7 @@ RunSimulation(  const std::string environment,
     mimo.numTxAntennas = g_options.antennaCount;
     mimo.numRxAntennas = mimo.maxNss = 1;
     mimo.receiverNoiseFigureDb = g_options.noiseFigureDb;
-    if (numStas == 1)
+    if (numStas == 1 && !siso)
     {
         // Dimension-valid bootstrap; replaced by current-CSI MRT before each
         // HE-SU transmission. The STA remains a single-antenna receiver.
@@ -864,7 +867,7 @@ RunSimulation(  const std::string environment,
         mimo.precodingMatrix = MimoPrecodingMatrix::FrequencyFlat(
             bins, g_options.antennaCount, 1, bootstrap);
     }
-    else
+    else if (numStas > 1)
     {
         DlMuMimoRuntimeConfiguration runtime;
         runtime.groupingMode = DlMuMimoGroupingMode::FIXED;
@@ -1161,9 +1164,10 @@ RunSimulation(  const std::string environment,
                                            propagationCache->GetPropagationLoss(apMobility, sta),
                                            station->second->GetPhy()};
             },
-            &SionnaIdealRateWifiManager::MrtPrecoder);
+            siso ? SionnaSuPrecoderFunction(&SionnaIdealRateWifiManager::OpenLoopPrecoder)
+                 : SionnaSuPrecoderFunction(&SionnaIdealRateWifiManager::MrtPrecoder));
     }
-    if (numStas == 1)
+    if (numStas == 1 && !siso)
     {
         g_singleUserCache = propagationCache;
         g_singleUserSpectrumModel = spectrumLossModel;
@@ -1172,7 +1176,7 @@ RunSimulation(  const std::string environment,
         apDevice->GetPhy()->TraceConnectWithoutContext(
             "PhyTxPsduBegin", MakeCallback(&InstallSingleUserMrt));
     }
-    else
+    else if (numStas > 1)
     {
         SionnaMimoHelper(mimo).InstallDownlink(apDevice,
             bindings, spectrumLossModel, provider,
@@ -1304,10 +1308,10 @@ RunSimulation(  const std::string environment,
            << "\neffectiveSinrModel=MEAN_UNCODED_BER\nreceiver=LINEAR_MMSE"
            << "\nnormalization=UNIT_AVERAGE_PAIR_POWER\nrateAdaptation=" << rate_adaptation
            << "\nmcs=" << (rate_adaptation == "fixed" ? std::to_string(mcs) : "adaptive")
-           << "\napSuRateControl=" << (rate_adaptation == "ideal" ? "SionnaIdealRateWifiManager (MRT, ideal CSI)"
+           << "\napSuRateControl=" << (rate_adaptation == "ideal" ? (siso ? "SionnaIdealRateWifiManager (SISO, ideal CSI)" : "SionnaIdealRateWifiManager (MRT, ideal CSI)")
                : rate_adaptation == "fixed" ? "ConstantRateWifiManager" : "MinstrelHtWifiManager")
            << "\nstreamsMeaning="
-           << (numStas == 1 ? "single-user MRT baseline" : g_options.muGrouping == "adaptive"
+           << (numStas == 1 ? (siso ? "SISO baseline, one AP antenna" : "single-user MRT baseline") : g_options.muGrouping == "adaptive"
                ? "one per STA; actual eligible group of 2..N on full-band RU" : "one per STA; strict configured group on full-band RU")
            << "\nrzfAlpha=" << g_options.rzfAlpha
            << "\ncsi=current query with configured propagation-cache coherence"
@@ -1455,7 +1459,7 @@ main(int argc, char* argv[])
     cmd.AddValue("run", "ns-3 RNG run number", g_options.run);
     cmd.AddValue("txPower", "Total transmit power per device in dBm", TX_POWER_DBM);
     cmd.AddValue("txPowerDbm", "Alias for txPower", TX_POWER_DBM);
-    cmd.AddValue("antennaCount", "AP antenna ports, 2--8 (each STA has one)", g_options.antennaCount);
+    cmd.AddValue("antennaCount", "AP antenna ports, 1--8 (1 only with one STA; each STA has one)", g_options.antennaCount);
     cmd.AddValue("arrayRows", "Array rows; must divide antennaCount", g_options.arrayRows);
     cmd.AddValue("antennaSpacingLambda", "Array spacing in wavelengths", g_options.antennaSpacingLambda);
     cmd.AddValue("streams", "Streams per STA; must be 1", g_options.streams);
@@ -1507,11 +1511,12 @@ main(int argc, char* argv[])
         if (!g_options.channelNumber)
             g_options.channelNumber = WifiPhyOperatingChannel::GetDefaultChannelNumber(
                 g_options.channelWidthMhz, WIFI_STANDARD_80211ax, WIFI_PHY_BAND_5GHZ);
-        Require(g_options.antennaCount >= 2 && g_options.antennaCount <= 8 &&
+        Require(g_options.antennaCount >= 1 && g_options.antennaCount <= 8 &&
                     g_options.streams == 1 && g_options.arrayRows > 0 &&
                     g_options.antennaCount % g_options.arrayRows == 0 &&
                     maxStas <= g_options.antennaCount,
-                "require 2--8 AP antennas, one stream per STA, and arrayRows dividing antennaCount");
+                "require 1--8 AP antennas, at least one per STA (antennaCount >= sim_max_stas), "
+                "streams=1, and arrayRows dividing antennaCount");
         Require(g_options.precoding == "zf" || g_options.precoding == "rzf", "precoding must be zf or rzf");
         Require(g_options.precoding != "rzf" ||
                     (std::isfinite(g_options.rzfAlpha) && g_options.rzfAlpha > 0),

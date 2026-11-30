@@ -1,173 +1,191 @@
 #!/usr/bin/env bash
-# Own the Sionna server and supervise the TCP-style MIMO monolith runner.
+# watchdog-mimo.sh - sweeps the MU-MIMO monolith (performance-sionna-mumimo-monolith)
+# over every combination of the lists in the SWEEP block. It owns the Sionna
+# server, restarts it after a crash, retries the run, skips finished runs when
+# started again on the same results root, and writes runs.csv (one row per run)
+# plus metadata.txt in every run directory.
+#
+# Usage: bash watchdog-mimo.sh [--dry-run] [--output-dir DIR] [--name=value ...]
+#   --help            print this header and every setting below with its value
+#   --help-monolith   print every C++ flag of the monolith (needs a built binary)
+#   --dry-run         print the planned runs and runner commands; run nothing
+#   --output-dir DIR  results root; reuse a root to resume (finished runs skipped)
+#   --name=value      extra monolith flag for every run, e.g. --simulationTimeSeconds=5
+#
+# Run name: <scenario>-p<placement>_<rate>_<power>dBm_<speed>mps_ct<ms>ms_
+#           <APs>AP<antennas>_<STAs>STA<antennas>_s<seed>
+# e.g. apartment-p2_ideal_20dBm_0mps_ct0ms_1AP4_1STA1_s1. p<k> is the k-th entry
+# of PLACEMENTS; its coordinates and label are in runs.csv and metadata.txt.
+# Plot a finished sweep: python3 contrib/sionna/tools/plot_results.py <results root>
 set -euo pipefail
 EXAMPLES_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 NS3_DIR=$(cd -- "$EXAMPLES_DIR/../../.." && pwd)
 SERVER_DIR="$EXAMPLES_DIR/../model/ns3sionna"
-MONOLITH_RUNNER="$EXAMPLES_DIR/performance-sionna-mimo-monolith.sh"
+RUNNER="$EXAMPLES_DIR/performance-sionna-mumimo-monolith.sh"
 
-# ===========================================================================
-# EXPERIMENT CONFIGURATION — edit here, or override via environment variables.
-# ===========================================================================
+# ═══ SWEEP - one simulation per combination of these lists ═════════════════════
+# Placements: "scenario|AP x,y,z|STA x,y,z;x,y,z;...|label" (one STA entry per
+# station). scenario loads models/<scenario>/<scenario>.xml. Empty positions use
+# the scene default (apartment: random STAs in the AP room). label is metadata.
+# Comments: mean SNR of a 2-s test run with ideal rates, 1 -> 4 AP antennas (MRT).
+# Below -82 dBm received power ns-3 drops the preamble, so beacons, association
+# and data all fail; beamforming cannot help there.
+PLACEMENTS=(
+    "apartment|-1,0.5,1.5|-2,1.5,1.6|los"      # AP room, line of sight, 1.4 m: 20 dBm 47 -> 59 dB
+    "apartment|-1,0.5,1.5|-5,6,1.6|nlos"       # 6.8 m, no LoS: 20 dBm no link (-83 dBm); 30 dBm 19 -> 29 dB
+    # More NLoS spots measured the same way:
+    # "apartment|-1,0.5,1.5|-2.5,6.5,1.6|nlos" # 6.2 m: 20 dBm 23 -> 24 dB; 30 dBm 33 -> 35 dB
+    # "apartment|-1,0.5,1.5|-4.5,1.3,1.6|nlos" # next room, 3.6 m: 20 dBm 47 -> 49 dB
+    # "munich|8.5,21,27|45,90,1.5|los"         # roof AP, street STA; munich.xml does not load yet
+)
+RATE_CONTROLS=(ideal minstrel)  # ideal: SionnaIdealRateWifiManager | minstrel: Minstrel-HT
+TX_POWERS=(20 30)               # total transmit power per device, dBm
+SPEEDS=(0)                      # STA random-walk speed, m/s; 0 = static
+COHERENCE_TIMES=(0)             # Sionna cache coherence time, ms; 0 = dynamic
+AP_ANTENNAS=(1 2 3 4 5 6 7 8)   # 1 = SISO; 1 STA: MRT; 2+ STAs: MU ZF/RZF
+NUM_STAS=(1)                    # one-antenna STAs, 1..8; needs AP antennas >= STAs
+SEEDS=(1)                       # shared ns-3/Sionna seed
 
-# Outer sweep: coherence times in ms and an inclusive seed range.
-# Example: COHERENCE_TIMES_MS='0 1 10 100 1000' START_SEED=1 END_SEED=3
-COHERENCE_TIMES=(0)
-if [[ -n ${COHERENCE_TIMES_MS:-${COHERENCE_TIME:-}} ]]; then
-    read -r -a COHERENCE_TIMES <<< "${COHERENCE_TIMES_MS:-${COHERENCE_TIME:-0}}"
-fi
-START_SEED=${START_SEED:-${SEED:-1}}
-END_SEED=${END_SEED:-$START_SEED}
+# ═══ FIXED SETTINGS - identical for every run ══════════════════════════════════
+export TRANSPORT=udp            # udp: saturated downlink, no transport ACKs | tcp
+export DATA_RATE=1000           # offered load per STA, Mb/s (above capacity = saturated)
+export SIMULATION_TIME_SECONDS=10
+export TRAFFIC_START_SECONDS=1  # traffic starts after association
+export REPORT_INTERVAL_MS=100   # throughput reporting interval
+export CHANNEL_WIDTH_MHZ=20     # 20 | 40 | 80 | 160
+export CHANNEL=0                # 0 = default 5 GHz channel for the width
+export LDPC=true                # LDPC coding; needed for MCS 10/11 and MU above 20 MHz
+export MU_GROUPING=fixed        # 2+ STAs: fixed = always try the full group | adaptive
+export PRECODING=zf             # 2+ STAs: zf | rzf (then set RZF_ALPHA)
+export RZF_ALPHA=
+export REVERSE_PATH=reciprocal-he  # STA uplink: reciprocal-he | legacy24
+export ARRAY_ROWS=1             # AP array rows; must divide the antenna count
+export ANTENNA_SPACING_LAMBDA=0.5
+export NOISE_FIGURE_DB=7
+export MODE=2                   # Sionna mode: 1=P2P, 2=P2MP, 3=lookahead
+export NUM_RES=16               # Sionna sub-mode/depth
+export CACHING=true             # reuse ray-traced channels while coherent
+export RNG_RUN=1
+# Recordings, written next to throughput_results.csv in every run.
+export ENABLE_SNR=true          # snr_results.csv: SNR per received data frame (SNR plots)
+export ENABLE_MIMO_TRACE=false  # mimo_rx_results.csv / mu_rx_results.csv per PPDU
+export ENABLE_MU_DIAGNOSTICS=false
+export ENABLE_POSITIONS=false
+export ENABLE_RATE_TRACE=false
+export ENABLE_PCAP=false
+export ENABLE_THROUGHPUT_10MS=false
+export VERBOSE=false
 
-# Station-count sweep inside each monolith invocation: 1, 2, 4, ... by default.
-# NUM_STAS=4 selects only four stations; SIM_MIN_STAS/MAX_STAS can override it.
-export NUM_STAS=${NUM_STAS:-}
-export SIM_MIN_STAS=${SIM_MIN_STAS:-${NUM_STAS:-1}}
-export SIM_MAX_STAS=${SIM_MAX_STAS:-${NUM_STAS:-4}}
+# ═══ SERVER AND SUPERVISION ════════════════════════════════════════════════════
+START_SERVER=true               # false: use a server already listening on SERVER_URL
+export SERVER_URL=tcp://localhost:5555
+SERVER_PYTHON=${SERVER_PYTHON:-python3}  # Python of the Sionna environment
+RT_FAST=false                   # false: depth 5, diffuse, diffraction | true: depth 3
+EQUIDISTANT_WALK_STEPS=100000   # server mobility tick, ns
+SERVER_STARTUP_TIMEOUT_SECONDS=120
+RUN_TIMEOUT_SECONDS=1800        # per run; 0 = no limit
+MAX_RETRIES=3                   # retries per run after a server crash or timeout
+CHECK_INTERVAL=1                # seconds between server-liveness checks
+BUILD=true                      # build the monolith once before the sweep
+OUTPUT_BASE=${OUTPUT_BASE:-"$NS3_DIR/results/mumimo-monolith/$(date +%Y%m%d_%H%M%S)-watchdog"}
+# ═══ END OF SETTINGS ═══════════════════════════════════════════════════════════
 
-# Scene, mobility and propagation cache. Default apartment STAs share the AP room.
-export ENVIRONMENT=${ENVIRONMENT:-apartment/apartment.xml}
-export AP_POSITION=${AP_POSITION:-}       # Optional 'x,y,z'; otherwise scene default.
-export STA_POSITIONS=${STA_POSITIONS:-}   # Optional 'x,y,z;x,y,z'; one station count only.
-export MOBILE_SCENARIO=${MOBILE_SCENARIO:-false}
-export MOBILE_SPEED=${MOBILE_SPEED:-1}
-export CACHING=${CACHING:-true}
-export MODE=${MODE:-2}
-export NUM_RES=${NUM_RES:-16}
-export RNG_RUN=${RNG_RUN:-1}
+say() { printf '[watchdog] %s\n' "$*"; }
+die() { printf '[watchdog] error: %s\n' "$*" >&2; exit 2; }
 
-# MIMO/PHY. STREAMS is Minstrel's NSS ceiling; 0 uses antenna count for open-loop,
-# one for SVD. Total device transmit power remains fixed across stream counts.
-export ANTENNA_COUNT=${ANTENNA_COUNT:-2}
-export ARRAY_ROWS=${ARRAY_ROWS:-1}
-export ANTENNA_SPACING_LAMBDA=${ANTENNA_SPACING_LAMBDA:-0.5}
-export STREAMS=${STREAMS:-0}
-export PRECODING=${PRECODING:-open-loop}  # open-loop or svd
-export CHANNEL_WIDTH_MHZ=${CHANNEL_WIDTH_MHZ:-20}
-export CHANNEL=${CHANNEL:-0}             # 0 selects 36/38/42 for 20/40/80 MHz.
-export TX_POWER=${TX_POWER:-20}
-export NOISE_FIGURE_DB=${NOISE_FIGURE_DB:-7}
-export RATE_ADAPTATION=${RATE_ADAPTATION:-minstrel}
-export MCS=${MCS:-11}                    # Used only with RATE_ADAPTATION=fixed.
-export LDPC=${LDPC:-true}
+case ${1:-} in
+    --help|-h)
+        sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+        sed -n '/^# ═══ SWEEP/,/^# ═══ END/p' "$0"
+        exit 0 ;;
+    --help-monolith)
+        exec bash "$RUNNER" --PrintHelp ;;
+esac
+DRY_RUN=false
+EXTRA=()
+while (($#)); do
+    case $1 in
+        --dry-run) DRY_RUN=true; shift ;;
+        --output-dir) (($# > 1)) || die "--output-dir needs a directory"; OUTPUT_BASE=$2; shift 2 ;;
+        --output-dir=*) OUTPUT_BASE=${1#*=}; shift ;;
+        --outputDirectory=*) die "use --output-dir; each run's directory is set by the watchdog" ;;
+        --sim_min_stas=*|--sim_max_stas=*|--antennaCount=*|--txPower=*|--seed=*|--environment=*)
+            die "$1 is a sweep dimension; edit its list in the SWEEP block" ;;
+        --*=*) EXTRA+=("$1"); shift ;;
+        *) die "unknown argument '$1' (see --help)" ;;
+    esac
+done
+[[ -n $OUTPUT_BASE ]] || die "output directory cannot be empty"
+[[ $OUTPUT_BASE == /* ]] || OUTPUT_BASE="$PWD/$OUTPUT_BASE"
 
-# TCP and measurement. DATA_RATE is offered Mb/s PER STATION; BER needs no beta.
-export DATA_RATE=${DATA_RATE:-600}
-export TCP_VARIANT=${TCP_VARIANT:-ns3::TcpCubic}
-export SIMULATION_TIME_SECONDS=${SIMULATION_TIME_SECONDS:-10}
-export TRAFFIC_START_SECONDS=${TRAFFIC_START_SECONDS:-1}
-export REPORT_INTERVAL_MS=${REPORT_INTERVAL_MS:-100}
+# ── Plan every run first, so bad settings fail before anything starts ─────────
+RUNS=()  # name|scene|placement|label|ap|sta|rate|power|speed|ct|antennas|stas|seed
+p=0
+for placement in "${PLACEMENTS[@]}"; do
+    p=$((p + 1))
+    IFS='|' read -r scene ap sta label extra <<< "$placement"
+    [[ -n $scene && -z ${extra:-} ]] ||
+        die "PLACEMENTS entry $p must be 'scenario|AP x,y,z|STA x,y,z;...|label': $placement"
+    [[ -f $SERVER_DIR/models/$scene/$scene.xml ]] ||
+        die "PLACEMENTS entry $p: no scene models/$scene/$scene.xml"
+    for rate in "${RATE_CONTROLS[@]}"; do
+    [[ $rate == ideal || $rate == minstrel ]] || die "RATE_CONTROLS accepts ideal or minstrel, got '$rate'"
+    for power in "${TX_POWERS[@]}"; do
+    for speed in "${SPEEDS[@]}"; do
+    for ct in "${COHERENCE_TIMES[@]}"; do
+    for antennas in "${AP_ANTENNAS[@]}"; do
+    [[ $antennas =~ ^[1-8]$ ]] || die "AP_ANTENNAS accepts 1..8, got '$antennas'"
+    for stas in "${NUM_STAS[@]}"; do
+    [[ $stas =~ ^[1-8]$ ]] || die "NUM_STAS accepts 1..8, got '$stas'"
+    if ((stas > antennas)); then
+        say "skip $stas STAs with $antennas AP antennas: MU needs one AP antenna per STA"
+        continue
+    fi
+    if [[ -n $sta ]]; then
+        IFS=';' read -r -a sta_list <<< "$sta"
+        ((${#sta_list[@]} == stas)) ||
+            die "PLACEMENTS entry $p has ${#sta_list[@]} STA position(s) but NUM_STAS has $stas; give one per STA or leave STA positions empty"
+    fi
+    for seed in "${SEEDS[@]}"; do
+        name="${scene}-p${p}_${rate}_${power}dBm_${speed}mps_ct${ct}ms_1AP${antennas}_${stas}STA1_s${seed}"
+        RUNS+=("$name|$scene|$p|$label|$ap|$sta|$rate|$power|$speed|$ct|$antennas|$stas|$seed")
+    done; done; done; done; done; done; done
+done
+((${#RUNS[@]})) || die "no runs planned; check the SWEEP lists"
 
-# Optional recordings are disabled by default.
-export ENABLE_SNR=${ENABLE_SNR:-false}
-export ENABLE_POSITIONS=${ENABLE_POSITIONS:-false}
-export ENABLE_RATE_TRACE=${ENABLE_RATE_TRACE:-false}
-export ENABLE_PCAP=${ENABLE_PCAP:-false}
-export ENABLE_MIMO_TRACE=${ENABLE_MIMO_TRACE:-false}
-export ENABLE_THROUGHPUT_10MS=${ENABLE_THROUGHPUT_10MS:-false}
-export PRINT_THROUGHPUT=${PRINT_THROUGHPUT:-false}
-export VERBOSE=${VERBOSE:-false}
+done_marker() { echo "$OUTPUT_BASE/$1/run/stas-$2/summary.csv"; }
+runner_env() {  # environment of one run, from its RUNS entry
+    local mobile=true
+    [[ $speed =~ ^0*(\.0*)?$ ]] && mobile=false
+    echo BUILD=false RUN_TIMEOUT_SECONDS=0 START_SERVER=false RUN_LABEL="$name" \
+         ENVIRONMENT="$scene/$scene.xml" AP_POSITION="$ap" STA_POSITIONS="$sta" \
+         RATE_CONTROL="$rate" TX_POWER="$power" MOBILE_SCENARIO="$mobile" MOBILE_SPEED="$speed" \
+         COHERENCE_TIME="$ct" SEED="$seed" OUTPUT_DIR="$OUTPUT_BASE/$name"
+}
+runner_args() {
+    echo --sim_min_stas="$stas" --sim_max_stas="$stas" --antennaCount="$antennas" --streams=1
+}
 
-# Server. SERVER_PYTHON must belong to your installed Sionna environment.
-START_SERVER=${START_SERVER:-true}
-export SERVER_URL=${SERVER_URL:-tcp://localhost:5555}
-SERVER_PYTHON=${SERVER_PYTHON:-python3}
-RT_FAST=${RT_FAST:-false}
-EQUIDISTANT_WALK_STEPS=${EQUIDISTANT_WALK_STEPS:-100000} # Server mobility tick, ns.
-SERVER_STARTUP_TIMEOUT_SECONDS=${SERVER_STARTUP_TIMEOUT_SECONDS:-120}
-
-# Supervision. A timeout covers one coherence/seed invocation and its STA sweep.
-# MAX_RETRIES counts retries after the initial attempt. Zero disables retries.
-CHECK_INTERVAL=${CHECK_INTERVAL:-1}       # Seconds between server-liveness polls.
-RUN_TIMEOUT_SECONDS=${RUN_TIMEOUT_SECONDS:-1800} # Wall clock; 0 disables the limit.
-RESTART_SERVER_ON_CRASH=${RESTART_SERVER_ON_CRASH:-true}
-MAX_RETRIES=${MAX_RETRIES:-3}
-BUILD=${BUILD:-true}                     # Build the monolith once, before the server.
-
-# Outputs: one tcN_seedM directory per invocation, plus server/attempt logs.
-export RUN_LABEL=${RUN_LABEL:-$(date +%Y%m%d_%H%M%S)-$$}
-OUTPUT_BASE=${OUTPUT_BASE:-"$NS3_DIR/results/mimo-monolith/$RUN_LABEL"}
-
-# ===========================================================================
-# Configuration ends here. Extra --name=value CLI options override the above.
-# ===========================================================================
-
-if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    cat <<'HELP'
-Usage: watchdog-mimo.sh [--output-dir DIR] [monolith --name=value options]
-       watchdog-mimo.sh --dry-run [monolith --name=value options]
-
-Edit the configuration block at the top, or override its environment variables.
-Runs performance-sionna-mimo-monolith.sh with HE Minstrel and beta-free mapping.
-By default starts a local Sionna server, waits for readiness, checks it every
-second, and stops the owned server on exit. START_SERVER=false uses an existing
-server; its process is not managed or monitored by this watchdog.
-
-COHERENCE_TIMES_MS='0 1 10' START_SEED=1 END_SEED=3 selects the outer sweep.
-NUM_STAS=4 selects one station count; otherwise SIM_MIN_STAS=1 SIM_MAX_STAS=4
-selects the monolith's doubling sweep. Other monolith settings are listed below.
-RUN_TIMEOUT_SECONDS=1800 limits each invocation, excluding the build; 0 disables.
-With RESTART_SERVER_ON_CRASH=true, managed-server crashes and simulation timeouts
-archive partial outputs and retry up to MAX_RETRIES=3 times. Other failures stop
-the sweep. Existing outputs are rejected. Completed invocations remain intact.
-
---output-dir DIR, --outputDirectory=DIR, or OUTPUT_BASE selects the results root.
---seed=N and --fixedCoherenceTimeMs=N replace their respective sweep dimensions.
---dry-run prints resolved commands without building, starting a server or writing
-outputs. Server logs and separate per-attempt console logs are kept at the root.
-HELP
-    bash "$MONOLITH_RUNNER" --help
+if [[ $DRY_RUN == true ]]; then
+    for run in "${RUNS[@]}"; do
+        IFS='|' read -r name scene p label ap sta rate power speed ct antennas stas seed <<< "$run"
+        printf '%s (%s)\n  ' "$name" "${label:-no label}"
+        # shellcheck disable=SC2046
+        env $(runner_env) bash "$RUNNER" --dry-run $(runner_args) "${EXTRA[@]}" | tail -n 1
+    done
+    say "${#RUNS[@]} runs planned; results root: $OUTPUT_BASE"
     exit 0
 fi
 
-DRY_RUN=false
-RUN_ARGS=()
-while (($#)); do
-    case "$1" in
-        --dry-run) DRY_RUN=true; shift ;;
-        --output-dir|--outputDirectory)
-            if (($# < 2)) || [[ -z $2 ]]; then
-                echo "[watchdog-mimo] $1 requires a directory" >&2; exit 2
-            fi
-            OUTPUT_BASE=$2; shift 2 ;;
-        --output-dir=*|--outputDirectory=*)
-            OUTPUT_BASE=${1#*=}
-            [[ -n $OUTPUT_BASE ]] || { echo '[watchdog-mimo] output directory cannot be empty' >&2; exit 2; }
-            shift ;;
-        --seed=*) START_SEED=${1#*=}; END_SEED=$START_SEED; shift ;;
-        --fixedCoherenceTimeMs=*) COHERENCE_TIMES=("${1#*=}"); shift ;;
-        --serverUrl=*) SERVER_URL=${1#*=}; RUN_ARGS+=("$1"); shift ;;
-        --prtTput|--prtTput=true|--prtTput=1)
-            PRINT_THROUGHPUT=true; RUN_ARGS+=(--prtTput=true); shift ;;
-        --prtTput=false|--prtTput=0)
-            PRINT_THROUGHPUT=false; RUN_ARGS+=(--prtTput=false); shift ;;
-        --PrintHelp|--PrintHelp=*) exec bash "$MONOLITH_RUNNER" "${RUN_ARGS[@]}" "$1" ;;
-        *) RUN_ARGS+=("$1"); shift ;;
-    esac
-done
-if [[ $OUTPUT_BASE != /* ]]; then OUTPUT_BASE="$PWD/$OUTPUT_BASE"; fi
-for value in "$START_SEED" "$END_SEED" "$MAX_RETRIES" "$RUN_TIMEOUT_SECONDS" \
-             "$CHECK_INTERVAL" "$SERVER_STARTUP_TIMEOUT_SECONDS" "$EQUIDISTANT_WALK_STEPS" "${COHERENCE_TIMES[@]}"; do
-    [[ $value =~ ^[0-9]+$ ]] || { echo "[watchdog-mimo] expected a non-negative integer, got: $value" >&2; exit 2; }
-done
-[[ $START_SEED -gt 0 && $END_SEED -ge $START_SEED && $CHECK_INTERVAL -gt 0 &&
-   $SERVER_STARTUP_TIMEOUT_SECONDS -gt 0 && ${#COHERENCE_TIMES[@]} -gt 0 ]] || {
-    echo '[watchdog-mimo] invalid seed range, poll interval or startup timeout' >&2; exit 2;
-}
-if [[ $START_SERVER == true && $SERVER_URL != tcp://localhost:5555 ]]; then
-    echo '[watchdog-mimo] managed startup supports tcp://localhost:5555; use START_SERVER=false for another endpoint' >&2
-    exit 2
-fi
-
-# Server and process-group lifecycle reused from performance-sionna-mimo.sh.
+# ── Server and process supervision ────────────────────────────────────────────
 server_pid=''
 run_pid=''
 server_starts=0
-stop_run() {
+stop_run() {  # the runner traps TERM and stops its own ns-3 process group
     if [[ -n $run_pid ]]; then
         kill -TERM -- "-$run_pid" 2>/dev/null || true
+        for _ in {1..50}; do kill -0 "$run_pid" 2>/dev/null || break; sleep 0.1; done
         kill -KILL -- "-$run_pid" 2>/dev/null || true
-        kill -KILL "$run_pid" 2>/dev/null || true
         wait "$run_pid" 2>/dev/null || true
         run_pid=''
     fi
@@ -180,8 +198,7 @@ stop_server() {
         server_pid=''
     fi
 }
-cleanup() { stop_run; stop_server; }
-trap cleanup EXIT
+trap 'stop_run; stop_server' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 start_server() {
@@ -192,123 +209,103 @@ with socket.socket() as probe:
     try:
         probe.bind(('127.0.0.1', 5555))
     except OSError as error:
-        raise SystemExit('Port 5555 is already in use; use START_SERVER=false: ' + str(error))
+        raise SystemExit('Port 5555 is in use: stop that server or set START_SERVER=false (' + str(error) + ')')
 PORT_CHECK
     server_starts=$((server_starts + 1))
-    server_log="$OUTPUT_BASE/server.log"
-    if [[ $server_starts -gt 1 ]]; then server_log="$OUTPUT_BASE/server-$server_starts.log"; fi
-    local server_args=(--model_folder="$SERVER_DIR/models" --equidistant_walk_steps="$EQUIDISTANT_WALK_STEPS")
-    if [[ $RT_FAST == true ]]; then server_args+=(--rt_fast); fi
-    printf '[watchdog-mimo] starting server; log: %s\n' "$server_log"
-    (cd -- "$SERVER_DIR"; exec "$SERVER_PYTHON" -u ns3sionna_server.py "${server_args[@]}") \
-        > "$server_log" 2>&1 &
+    local log="$OUTPUT_BASE/logs/server-$server_starts.log"
+    local args=(--model_folder="$SERVER_DIR/models" --equidistant_walk_steps="$EQUIDISTANT_WALK_STEPS")
+    [[ $RT_FAST == true ]] && args+=(--rt_fast)
+    say "starting Sionna server; log: $log"
+    (cd -- "$SERVER_DIR"; exec "$SERVER_PYTHON" -u ns3sionna_server.py "${args[@]}") > "$log" 2>&1 &
     server_pid=$!
     local deadline=$((SECONDS + SERVER_STARTUP_TIMEOUT_SECONDS))
     while ((SECONDS < deadline)); do
         if ! kill -0 "$server_pid" 2>/dev/null; then
-            echo "[watchdog-mimo] server failed; see $server_log" >&2
-            tail -n 30 -- "$server_log" >&2
+            tail -n 20 -- "$log" >&2
+            say "server exited during startup; see $log (wrong SERVER_PYTHON environment?)" >&2
             return 2
         fi
-        if grep -q 'Sionna server socket ready' "$server_log"; then return 0; fi
+        grep -q 'Sionna server socket ready' "$log" && return 0
         sleep 0.25
     done
-    echo "[watchdog-mimo] server readiness timed out; see $server_log" >&2
+    say "server not ready after ${SERVER_STARTUP_TIMEOUT_SECONDS}s; see $log" >&2
     return 2
 }
+server_alive() { [[ $START_SERVER != true ]] || kill -0 "$server_pid" 2>/dev/null; }
 
-if [[ $DRY_RUN == false ]]; then
-    command -v setsid >/dev/null || { echo '[watchdog-mimo] setsid is required' >&2; exit 2; }
-    if [[ ! $RUN_TIMEOUT_SECONDS =~ ^0+$ ]]; then
-        command -v timeout >/dev/null || { echo '[watchdog-mimo] GNU timeout is required' >&2; exit 2; }
-    fi
-    # Avoid overwriting server or experiment logs from a previous invocation.
-    [[ ! -e $OUTPUT_BASE ]] || { echo "[watchdog-mimo] output root already exists: $OUTPUT_BASE" >&2; exit 2; }
-    if [[ $BUILD == true ]]; then
-        (cd -- "$NS3_DIR"; ./ns3 build ns3sionna-performance-sionna-mimo-monolith -j 2)
-    fi
-    mkdir -p -- "$OUTPUT_BASE"
-    if [[ $START_SERVER == true ]]; then start_server || exit 2; fi
+command -v setsid >/dev/null || die "setsid is required"
+[[ $START_SERVER != true || $SERVER_URL == tcp://localhost:5555 ]] ||
+    die "START_SERVER=true only supports tcp://localhost:5555"
+mkdir -p -- "$OUTPUT_BASE/logs"
+if [[ $BUILD == true ]]; then
+    (cd -- "$NS3_DIR" && ./ns3 build ns3sionna-performance-sionna-mumimo-monolith -j 2) ||
+        die "build failed"
 fi
+if [[ $START_SERVER == true ]]; then start_server || exit 2; fi
+CSV="$OUTPUT_BASE/runs.csv"
+FIELDS=name,scenario,placement,label,ap_position,sta_positions,rate_control,tx_power_dbm,speed_mps,coherence_ms,aps,ap_antennas,stas,sta_antennas,seed,transport,data_rate_mbps,channel_width_mhz,simulation_time_s,extra_flags
+[[ -f $CSV ]] || echo "$FIELDS" > "$CSV"
 
-for tc in "${COHERENCE_TIMES[@]}"; do
-for ((seed=START_SEED; seed<=END_SEED; seed++)); do
-    tag="tc${tc}_seed${seed}"
-    run_dir="$OUTPUT_BASE/$tag"
-    # The watchdog owns the timeout. Disable the inner timer so ns-3 and all
-    # wrapper children stay in the one process group owned by this attempt.
-    base_command=(env BUILD=false RUN_TIMEOUT_SECONDS=0 COHERENCE_TIME="$tc" SEED="$seed"
-                  OUTPUT_DIR="$run_dir" bash "$MONOLITH_RUNNER" "${RUN_ARGS[@]}")
-    if [[ $DRY_RUN == true ]]; then
-        BUILD=false RUN_TIMEOUT_SECONDS="$RUN_TIMEOUT_SECONDS" COHERENCE_TIME="$tc" SEED="$seed" \
-            OUTPUT_DIR="$run_dir" bash "$MONOLITH_RUNNER" --dry-run "${RUN_ARGS[@]}"
+total=${#RUNS[@]}
+index=0
+for run in "${RUNS[@]}"; do
+    index=$((index + 1))
+    IFS='|' read -r name scene p label ap sta rate power speed ct antennas stas seed <<< "$run"
+    run_dir="$OUTPUT_BASE/$name"
+    if [[ -f $(done_marker "$name" "$stas") ]]; then
+        say "[$index/$total] done already: $name"
         continue
+    fi
+    if [[ -e $run_dir ]]; then  # interrupted earlier; keep it for inspection
+        mkdir -p -- "$OUTPUT_BASE/failed"
+        mv -- "$run_dir" "$OUTPUT_BASE/failed/$name.interrupted-$(date +%s)"
     fi
     attempt=0
     while true; do
         attempt=$((attempt + 1))
-        attempt_log="$OUTPUT_BASE/$tag.attempt-$attempt.log"
-        status=0
-        crashed=false
-        if [[ $START_SERVER == true ]] && ! kill -0 "$server_pid" 2>/dev/null; then
-            if [[ $RESTART_SERVER_ON_CRASH == true ]]; then
-                stop_server
-                start_server || exit 2
-            else
-                echo '[watchdog-mimo] managed server is unavailable' >&2
-                exit 125
-            fi
-        fi
-        command=("${base_command[@]}")
-        if [[ $PRINT_THROUGHPUT == true ]]; then
-            command=(bash -c '
-                log_file=$1
-                shift
-                "$@" 2>&1 | tee "$log_file"
-                exit "${PIPESTATUS[0]}"
-            ' bash "$attempt_log" "${command[@]}")
-        fi
-        # timeout is outside the optional tee wrapper, keeping a single owned
-        # process group even when live throughput is enabled.
-        if [[ ! $RUN_TIMEOUT_SECONDS =~ ^0+$ ]]; then
+        log="$OUTPUT_BASE/logs/$name.attempt-$attempt.log"
+        if ! server_alive; then stop_server; start_server || exit 2; fi
+        say "[$index/$total] $name (${label:-no label}), attempt $attempt"
+        # shellcheck disable=SC2046
+        command=(env $(runner_env) bash "$RUNNER" $(runner_args) "${EXTRA[@]}")
+        [[ $RUN_TIMEOUT_SECONDS =~ ^0+$ ]] ||
             command=(timeout --signal=TERM --kill-after=5 "$RUN_TIMEOUT_SECONDS" "${command[@]}")
-        fi
-        printf '[watchdog-mimo] %s, attempt %s; output: %s\n' "$tag" "$attempt" "$run_dir"
-        if [[ $PRINT_THROUGHPUT == true ]]; then
-            setsid "${command[@]}" &
-        else
-            setsid "${command[@]}" > "$attempt_log" 2>&1 &
-        fi
+        setsid "${command[@]}" > "$log" 2>&1 &
         run_pid=$!
+        status=0
         while kill -0 "$run_pid" 2>/dev/null; do
-            if [[ $START_SERVER == true ]] && ! kill -0 "$server_pid" 2>/dev/null; then
-                crashed=true
-                stop_run
-                status=125
-                break
-            fi
+            if ! server_alive; then stop_run; status=125; break; fi
             sleep "$CHECK_INTERVAL"
         done
-        if [[ $crashed == false ]]; then
+        if [[ -n $run_pid ]]; then
             wait "$run_pid" || status=$?
-            if [[ $status != 0 ]]; then stop_run; else run_pid=''; fi
+            if ((status != 0)); then stop_run; else run_pid=''; fi
         fi
-        if [[ $status == 0 ]]; then
-            printf '[watchdog-mimo] completed %s\n' "$tag"
+        if ((status == 0)); then
+            printf '%s\n' "name=$name" "scenario=$scene" "placement=p$p" "label=$label" \
+                "ap_position=$ap" "sta_positions=$sta" "rate_control=$rate" "tx_power_dbm=$power" \
+                "speed_mps=$speed" "coherence_ms=$ct" "aps=1" "ap_antennas=$antennas" \
+                "stas=$stas" "sta_antennas=1" "seed=$seed" "transport=$TRANSPORT" \
+                "data_rate_mbps=$DATA_RATE" "channel_width_mhz=$CHANNEL_WIDTH_MHZ" \
+                "simulation_time_s=$SIMULATION_TIME_SECONDS" "extra_flags=${EXTRA[*]}" \
+                > "$run_dir/metadata.txt"
+            printf '%s,%s,p%s,%s,"%s","%s",%s,%s,%s,%s,1,%s,%s,1,%s,%s,%s,%s,%s,"%s"\n' \
+                "$name" "$scene" "$p" "$label" "$ap" "$sta" "$rate" "$power" "$speed" "$ct" \
+                "$antennas" "$stas" "$seed" "$TRANSPORT" "$DATA_RATE" "$CHANNEL_WIDTH_MHZ" \
+                "$SIMULATION_TIME_SECONDS" "${EXTRA[*]}" >> "$CSV"
             break
         fi
-        if [[ $START_SERVER == true ]] && ! kill -0 "$server_pid" 2>/dev/null; then crashed=true; fi
-        if [[ $RESTART_SERVER_ON_CRASH == true &&
-              ( $crashed == true || $status == 124 || $status == 137 ) && $attempt -le $MAX_RETRIES ]]; then
-            if [[ -e $run_dir ]]; then mv -- "$run_dir" "$run_dir.failed-attempt-$attempt"; fi
-            echo "[watchdog-mimo] server crash/timeout (exit $status); retry $attempt/$MAX_RETRIES" >&2
-            if [[ $START_SERVER == true ]]; then stop_server; fi
+        mkdir -p -- "$OUTPUT_BASE/failed"
+        [[ -e $run_dir ]] && mv -- "$run_dir" "$OUTPUT_BASE/failed/$name.attempt-$attempt"
+        server_alive || status=125
+        if (( (status == 125 || status == 124 || status == 137) && attempt <= MAX_RETRIES )); then
+            say "server crash or timeout (exit $status); retry $attempt/$MAX_RETRIES" >&2
+            [[ $START_SERVER == true ]] && stop_server
             continue
         fi
-        echo "[watchdog-mimo] failed (exit $status); see $attempt_log" >&2
-        tail -n 30 -- "$attempt_log" >&2
-        exit "$status"
+        tail -n 30 -- "$log" >&2
+        die "$name failed (exit $status); log: $log. Fix it and start the same command with --output-dir $OUTPUT_BASE to resume"
     done
- done
- done
-printf '[watchdog-mimo] outputs: %s\n' "$OUTPUT_BASE"
+done
+say "all $total runs finished; results: $OUTPUT_BASE"
+say "plot: python3 $EXAMPLES_DIR/../tools/plot_results.py $OUTPUT_BASE"

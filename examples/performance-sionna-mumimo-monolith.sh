@@ -2,7 +2,7 @@
 # --test_scenario=1 (default): one 4-antenna AP, four 1-antenna STAs.
 # --test_scenario=2: one 4-antenna AP, two 2-antenna STAs; currently unsupported.
 # Also accepts the environment variable test_scenario=1 or 2.
-# Four-user MU TCP monolith. Supervision/retries reuse performance-sionna-mimo.sh;
+# Four-user MU TCP monolith. Supervision/retries match watchdog-mimo.sh;
 # arguments, output ownership and timing follow performance-sionna-mimo-monolith.sh.
 set -euo pipefail
 test_scenario=${test_scenario:-1}
@@ -327,7 +327,7 @@ while true; do
         echo '[runner] managed server is unavailable' > "$run_dir/run.log"
     fi
     if [[ $status == 0 ]]; then
-        if [[ $PRINT_THROUGHPUT == true ]]; then cat -- "$run_dir/stas-4/summary.csv"; fi
+        if [[ $PRINT_THROUGHPUT == true ]]; then cat -- "$run_dir"/stas-*/summary.csv; fi
         break
     fi
     if [[ $managed_server == true ]] && ! kill -0 "$server_pid" 2>/dev/null; then crashed=true; fi

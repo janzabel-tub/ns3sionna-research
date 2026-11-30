@@ -30,7 +30,7 @@ ENABLE_SNR=false ENABLE_POSITIONS=false ENABLE_RATE_TRACE=false
 
 Pass runner options such as --mobile_scenario=true or --simulationTimeSeconds=20
 to override individual settings. The results root must not already exist.
-Each case is written to OUTPUT_DIR/N-sta/run/stas-N/.
+Each case is written to OUTPUT_DIR/1AP8_<N>STA1/run/stas-N/.
 throughput_results.csv is long-form: one row per STA per interval, with
 STA_Index and STA_NodeId columns. Plot Time_s against Throughput_Mbps and group
 by STA_Index (or STA_NodeId); each N-STA case therefore yields N series.
@@ -66,7 +66,7 @@ if [[ $DRY_RUN == false ]]; then
 fi
 
 for stas in {1..8}; do
-    case_dir="$OUTPUT_DIR/${stas}-sta"
+    case_dir="$OUTPUT_DIR/1AP8_${stas}STA1"
     printf '[sweep] %s STA(s) -> %s\n' "$stas" "$case_dir"
     runner_args=("${forwarded[@]}"
         "--sim_min_stas=$stas" "--sim_max_stas=$stas"
