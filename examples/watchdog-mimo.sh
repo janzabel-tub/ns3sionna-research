@@ -3,7 +3,8 @@
 # over every combination of the lists in the SWEEP block. It owns the Sionna
 # server, restarts it after a crash, retries the run, skips finished runs when
 # started again on the same results root, and writes runs.csv (one row per run)
-# plus metadata.txt in every run directory.
+# plus metadata.txt in every run directory. After SWEEP_TIMEOUT_SECONDS, and
+# whenever the watchdog ends, a guard kills every process the sweep started.
 #
 # Usage: bash watchdog-mimo.sh [--dry-run] [--output-dir DIR] [--name=value ...]
 #   --help            print this header and every setting below with its value
@@ -95,6 +96,7 @@ RT_FAST=false                   # false: depth 5, diffuse, diffraction | true: d
 EQUIDISTANT_WALK_STEPS=100000   # server mobility tick, ns
 SERVER_STARTUP_TIMEOUT_SECONDS=120
 RUN_TIMEOUT_SECONDS=1800        # per run; 0 = no limit
+SWEEP_TIMEOUT_SECONDS=${SWEEP_TIMEOUT_SECONDS:-7200}  # whole sweep incl. build; then every process it started is killed; 0 = no limit
 MAX_RETRIES=3                   # retries per run after a server crash or timeout
 CHECK_INTERVAL=1                # seconds between server-liveness checks
 BUILD=true                      # build the monolith once before the sweep
@@ -274,7 +276,54 @@ server_alive() { [[ $START_SERVER != true ]] || kill -0 "$server_pid" 2>/dev/nul
 command -v setsid >/dev/null || die "setsid is required"
 [[ $START_SERVER != true || $SERVER_URL == tcp://localhost:5555 ]] ||
     die "START_SERVER=true only supports tcp://localhost:5555"
+[[ $SWEEP_TIMEOUT_SECONDS =~ ^[0-9]+$ ]] || die "SWEEP_TIMEOUT_SECONDS must be a whole number of seconds"
 mkdir -p -- "$OUTPUT_BASE/logs"
+
+# ── Sweep time limit ──────────────────────────────────────────────────────────
+# Runs and ns-3 get their own sessions (setsid), so a process-group kill misses
+# them. Instead every process started below (build, server, runner, ns-3 and their
+# children) inherits WATCHDOG_MIMO_TAG in its environment. The guard ends the
+# watchdog after SWEEP_TIMEOUT_SECONDS, then kills whatever still carries the tag;
+# it does the same when the watchdog finishes, fails or is killed.
+sweep_tag="$$-$(date +%s%N)"
+kill_tagged() {  # KILL every process whose environment carries sweep_tag; count in $tagged
+    local environ entry entries
+    tagged=0
+    for environ in /proc/[0-9]*/environ; do
+        mapfile -d '' -t entries 2>/dev/null < "$environ" || continue
+        for entry in "${entries[@]}"; do
+            [[ $entry == "WATCHDOG_MIMO_TAG=$sweep_tag" ]] || continue
+            environ=${environ#/proc/}
+            kill -KILL "${environ%/environ}" 2>/dev/null && tagged=$((tagged + 1))
+            break
+        done
+    done
+}
+guard() {  # runs in a subshell; $$ is still the watchdog
+    trap - EXIT
+    trap '' INT TERM HUP  # outlive a kill of the watchdog so the cleanup below runs
+    local deadline=$((SECONDS + SWEEP_TIMEOUT_SECONDS)) total=0
+    while kill -0 "$$" 2>/dev/null; do
+        if ((SWEEP_TIMEOUT_SECONDS > 0 && SECONDS >= deadline)); then
+            say "sweep time limit of ${SWEEP_TIMEOUT_SECONDS}s reached; stopping the run, the server and everything they started" >&2
+            say "resume: start the same command with --output-dir $OUTPUT_BASE" >&2
+            kill -TERM "$$" 2>/dev/null || true  # normal cleanup first: stop_run, stop_server
+            for _ in {1..30}; do kill -0 "$$" 2>/dev/null || break; sleep 1; done
+            kill -KILL "$$" 2>/dev/null || true
+            break
+        fi
+        sleep 5
+    done
+    for _ in 1 2 3; do  # repeat: a dying runner may have started one more child
+        kill_tagged
+        ((tagged)) || break
+        total=$((total + tagged))
+        sleep 1
+    done
+    ((total == 0)) || say "killed $total leftover process(es) of this sweep" >&2
+}
+guard &  # started before the export, so the guard itself carries no tag
+export WATCHDOG_MIMO_TAG=$sweep_tag
 if [[ $BUILD == true ]]; then
     (cd -- "$NS3_DIR" && ./ns3 build ns3sionna-performance-sionna-mumimo-monolith -j 2) ||
         die "build failed"
