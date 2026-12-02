@@ -2161,3 +2161,40 @@ einer eigenen Kopie, die aus dem lokalen Arbeitsbaum synchronisiert wurde.
 Der Arbeitsbaum des Nutzers auf ai1 blieb unberührt; die Apartmentszene wurde
 von dort nur gelesen.
 
+### 7.26 Teilphase 6.8: SNR-gewichteter MMSE-Precoder
+
+Stand 2. Dezember 2026. `DlMuMimoPrecodingMatrix::Mmse` berechnet RZF auf der
+mit $\sqrt{\rho_u}$ gewichteten CFR mit $\alpha=U$ (Modelldokument,
+Abschnitt 5.14). `DlMuMimoRuntimePrecoder::MMSE` holt $\rho_u$ über
+`userReferenceSnr`; der Scheduler setzt diese Funktion auf sein Linkbudget,
+das auch die `IDEAL_CSI`-Ratenwahl verwendet. Der MU-Monolith kennt
+`precoding=mmse`. ZF und RZF sind unverändert.
+
+Neue Prüfungen: `sionna` (`DlMuMimoMmseTest`) auf einem frequenzselektiven
+Kanal mit zwei Nutzern, drei Sendeantennen und vier Tönen: gleiches
+$\rho=40$ gleich RZF mit $\alpha=U/\rho$ innerhalb $10^{-12}$; $\rho=10^{12}$
+gleich ZF innerhalb $10^{-9}$; $\rho_u=(1, 3)\cdot10^{-12}$: jede Spalte
+parallel zu $h_u^H$ (Kosinus $1-10^{-9}$), Leistung $U$ je Ton; Wiederholung
+koeffizientengleich; Ablehnung ungültiger $\rho_u$ (0, −1, ∞, NaN, fehlend,
+doppelt, fremder Nutzer) und derselben Strukturfehler wie bei ZF/RZF.
+`dl-mu-mimo-runtime`: Laufzeit-MMSE gleich der Fabrik mit den konfigurierten
+SNRs; MMSE ohne SNR-Quelle oder mit $\alpha$ wird abgelehnt.
+Testergebnisse: Abschnitt 7.28.
+
+Vergleich auf demselben Kanal, unabhängig in NumPy gerechnet (SINR nach
+`DlMuMimoLinkModel` mit Ein-Antennen-Empfänger, mittlere SINR je Nutzer über
+die vier Töne, Summenrate $\sum_u\log_2(1+\mathrm{SINR}_u)$ gemittelt über
+die Töne). RZF verwendet $\alpha=U/\bar\rho$ mit dem arithmetischen Mittel:
+
+| $\rho_3$, $\rho_9$ | ZF: SINR, Summe | RZF: SINR, Summe | MMSE: SINR, Summe |
+|---|---|---|---|
+| 20 dB, 20 dB | 21,45/21,45 dB, 14,19 bit/s/Hz | 21,48/21,46 dB, 14,20 | 21,48/21,46 dB, 14,20 |
+| 10 dB, 30 dB | 11,45/31,45 dB, 14,27 | 11,46/31,45 dB, 14,27 | 15,33/15,81 dB, 10,42 |
+| 0 dB, 30 dB | 1,45/31,45 dB, 11,65 | 1,46/31,45 dB, 11,65 | 5,39/9,33 dB, 5,42 |
+
+Bei gleichen SNRs fallen RZF und MMSE zusammen. Bei ungleichen SNRs gleicht
+MMSE in dieser Form die SINRs an: Es gibt dem schwächeren Nutzer Leistung und
+senkt hier die Summenrate. Eine Überlegenheit gegenüber ZF oder RZF wird nicht
+behauptet. Zum Vergleich ergibt das Wiener-Filter auf der ungewichteten CFR
+($\alpha=\sum_u 1/\rho_u$) 11,61/29,63 dB und 13,70 bit/s/Hz bei 10/30 dB;
+es ist nicht implementiert.

@@ -17,6 +17,7 @@
 #include "ns3/wifi-protection.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <vector>
@@ -46,7 +47,9 @@ enum class DlMuMimoRuntimePrecoder
 {
     FIXED,
     ZERO_FORCING,
-    REGULARIZED_ZERO_FORCING
+    REGULARIZED_ZERO_FORCING,
+    /** SNR-aware MMSE; needs userReferenceSnr. */
+    MMSE
 };
 
 /** Explicit association between an ns-3 STA-ID and a stable channel user ID. */
@@ -75,6 +78,8 @@ struct DlMuMimoRuntimeConfiguration
     std::vector<uint32_t> requestedUserIds;
     uint32_t requestedGroupSize{0};
     double rzfAlpha{0.0};
+    /** Per-user reference SNR rho_u (linear) for MMSE; required by and only used by MMSE. */
+    std::function<double(const MultiUserChannel&)> userReferenceSnr;
     double rankTolerance{MimoSvdPrecodingOptions::DEFAULT_RANK_TOLERANCE};
     MimoCsiTimingConfiguration timing;
     /** Explicit joint precoder required when precoder is FIXED. */

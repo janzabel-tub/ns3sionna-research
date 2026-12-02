@@ -693,11 +693,11 @@ SionnaMimoHelper::InstallDownlink(
     if (scheduling == SionnaMimoDownlinkScheduling::MU_ADAPTIVE &&
         (rateControl != SionnaMimoDownlinkRateControl::IDEAL_CSI ||
          m_configuration.dlMu->precoder == DlMuMimoRuntimePrecoder::FIXED))
-        Reject("adaptive grouping requires ideal-CSI rates and ZF/RZF precoding");
+        Reject("adaptive grouping requires ideal-CSI rates and ZF/RZF/MMSE precoding");
     if (rateControl == SionnaMimoDownlinkRateControl::IDEAL_CSI &&
         (m_configuration.dlMu->precoder == DlMuMimoRuntimePrecoder::FIXED ||
          m_configuration.dlMu->groupingMode != DlMuMimoGroupingMode::FIXED))
-        Reject("ideal-CSI rates require a fixed configured user ceiling with ZF/RZF precoding");
+        Reject("ideal-CSI rates require a fixed configured user ceiling with ZF/RZF/MMSE precoding");
 
     auto rateMapping = CreateObject<HeSuMimoLinkAbstraction>();
     rateMapping->SetEffectiveSinrModel(m_configuration.effectiveSinrModel);

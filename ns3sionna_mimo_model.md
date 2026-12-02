@@ -1437,6 +1437,40 @@ bestehenden nutzerweisen MMSE-, EESM- und PER-Pfade. Protocol Buffers,
 Serialisierung, Batching, Cache, ZMQ, Sionna RT und SpectrumWifiPhy werden
 durch Unterphase 4.3 nicht geändert.
 
+**SNR-gewichtetes MMSE (Unterphase 6.8).** RZF arbeitet auf der normierten
+CFR mit freiem $\alpha$ und ignoriert damit ungleiche Pfadverluste.
+`DlMuMimoPrecodingMatrix::Mmse` gewichtet jede Nutzerzeile mit der
+Referenz-SNR $\rho_u$ (`DlMuMimoUserSnr::referenceSnrLinear`, dieselbe Größe
+wie in `DlMuMimoLinkModel`):
+
+\[
+  \widetilde W_\mathrm{MMSE}[k]
+    =\bar H_\rho^H[k]\left(\bar H_\rho[k]\bar H_\rho^H[k]+U I\right)^{-1},
+  \qquad \bar H_\rho[k]=\mathrm{diag}\bigl(\sqrt{\rho_u}\bigr)\bar H[k].
+\]
+
+Das ist RZF auf $\bar H_\rho$ mit $\alpha=U$; SVD, Rangprüfung (auf
+$\bar H_\rho$, positive Zeilengewichte ändern den Rang nicht), Ablehnungen und
+die Normierung $\Vert W[k]\Vert_F^2=U$ sind die von ZF/RZF. Zusätzlich muss
+für jeden Nutzer genau eine endliche, strikt positive $\rho_u$ vorliegen.
+Grenzfälle: Bei gleichem $\rho_u=\rho$ gilt $W_\mathrm{MMSE}=W_\mathrm{RZF}$
+mit $\alpha=U/\rho$, für $\rho\to\infty$ also ZF. Für $\rho\to0$ wird
+$\widetilde W\approx\bar H^H\mathrm{diag}(\sqrt{\rho_u})/U$; jede Spalte
+zeigt in Richtung des Matched-Filters $h_u^H[k]$. Bei ungleichen $\rho_u$ und
+hoher SNR strebt $\widetilde W$ gegen
+$\bar H^{+}[k]\,\mathrm{diag}(\rho_u^{-1/2})$: Nach der gemeinsamen Normierung
+erhalten alle Nutzer dieselbe SINR. Diese Form gleicht also SINRs an und
+verschiebt Leistung zum schwächeren Nutzer; eine höhere Summenrate als ZF ist
+damit nicht verbunden (Vergleich im Protokoll, Abschnitt 7.26).
+
+In der Laufzeit wählt `DlMuMimoRuntimePrecoder::MMSE` den Precoder; die
+Konfiguration braucht dann `userReferenceSnr`, eine Funktion
+$\rho_u=f(\text{Nutzerkanal})$. `SionnaDlMuMimoScheduler` setzt sie auf sein
+Linkbudget: RU-Sendeleistung der aktuellen Kanalbreite, RX-Gewinn der
+Station, Widebandverlust und Rauschzahl. Dieselbe Funktion liefert die
+SNRs der `IDEAL_CSI`-Ratenwahl, sodass Ratenwahl und PHY denselben Precoder
+verwenden. Im MU-Monolithen wählt `precoding=mmse` diesen Pfad.
+
 ### 5.15 HE-Downlink-MU-Spectrumintegration der Unterphase 4.4
 
 `SetDlMuMimoState` übernimmt einen wertbasierten Downlink-Snapshot und dessen
@@ -2717,10 +2751,10 @@ Datierte Läufe, Messwerte und Abnahmebelege stehen im
 
 | Suite oder Prüfung | Inhalt |
 | --- | --- |
-| `sionna` | Datenvertrag, Cache, Standard-Snapshotprovider, SU-Adapter, MMSE und Precoding; zwei APs mit unabhängigen MU-Zuständen und Kanälen auf einem Kanal; echte HE-SU- und HE-DL-MU-Empfänge über `MultiModelSpectrumChannel` einschließlich korreliertem Fehlerfall und Mithörer |
+| `sionna` | Datenvertrag, Cache, Standard-Snapshotprovider, SU-Adapter, MMSE und Precoding; DL-MMSE-Precoder gegen RZF, ZF und Matched-Filter; zwei APs mit unabhängigen MU-Zuständen und Kanälen auf einem Kanal; echte HE-SU- und HE-DL-MU-Empfänge über `MultiModelSpectrumChannel` einschließlich korreliertem Fehlerfall und Mithörer |
 | `dl-mu-mimo-ru` | DL-MU-Kern: RU-Gruppenleistung, relative Gewichte, Tonauswahl, Invarianz außerhalb der RU |
 | `he-dl-mu-spectrum-ru` | belegte RU-Töne, Präambelraster 312,5/78,125 kHz, Mithörer und fremder AP |
-| `dl-mu-mimo-runtime` | Laufzeit-CSI, feste und korrelationsbasierte Gruppen, ZF/RZF, Negativfälle; Scheduler-TxVector mit LDPC bei 40/80/160 MHz, Ablehnung von BCC auf 484 Tönen, GI 1600/3200 ns mit `IDEAL_CSI`; TypeId, Attribute, Zähler und `Decision`-Trace des Schedulers; LDPC-Codierung nach `ResetTxVector()`; SU-Fallback-MRT mit gealterter CSI gleich $2\rho\cos^2(\pi f d)$ |
+| `dl-mu-mimo-runtime` | Laufzeit-CSI, feste und korrelationsbasierte Gruppen, ZF/RZF/MMSE, Negativfälle; Scheduler-TxVector mit LDPC bei 40/80/160 MHz, Ablehnung von BCC auf 484 Tönen, GI 1600/3200 ns mit `IDEAL_CSI`; TypeId, Attribute, Zähler und `Decision`-Trace des Schedulers; LDPC-Codierung nach `ResetTxVector()`; SU-Fallback-MRT mit gealterter CSI gleich $2\rho\cos^2(\pi f d)$ |
 | `ul-mu-mimo`, `he-ul-mu-mimo-phy-adapter` | UL-ZF/MMSE-Kern, HE-TB-/Triggeradapter, fehlende und nicht gleichzeitige Nutzer |
 | `he-effective-sinr-mapping` | BER-Formen, Inverse, AWGN-Parität von 22 MCS-/Codierungspaaren, SU/MU-Anwendung |
 | `sionna-mimo-csi-feedback` | Givens-Feedback, Quantisierung, CSI-Zeitachse |

@@ -322,6 +322,51 @@ DlMuMimoPrecodingMatrix::RegularizedZeroForcing(
     return BuildInversePrecoder(snapshot, streamMappings, rankTolerance, true, alpha);
 }
 
+DlMuMimoPrecodingMatrix
+DlMuMimoPrecodingMatrix::Mmse(
+    const MultiUserChannelSnapshot& snapshot,
+    const std::vector<DlMuMimoStreamMapping>& streamMappings,
+    const std::vector<DlMuMimoUserSnr>& userSnrs,
+    double rankTolerance)
+{
+    std::map<uint32_t, double> rho;
+    for (const auto& userSnr : userSnrs)
+    {
+        if (!std::isfinite(userSnr.referenceSnrLinear) || userSnr.referenceSnrLinear <= 0.0 ||
+            !rho.emplace(userSnr.userId, userSnr.referenceSnrLinear).second)
+        {
+            Reject("MMSE needs exactly one finite positive reference SNR per user");
+        }
+    }
+    if (rho.size() != snapshot.users.size())
+    {
+        Reject("MMSE needs exactly one finite positive reference SNR per user");
+    }
+    auto weighted = snapshot;
+    for (auto& user : weighted.users)
+    {
+        const auto found = rho.find(user.userId);
+        if (found == rho.end())
+        {
+            Reject("MMSE needs exactly one finite positive reference SNR per user");
+        }
+        auto coefficients = user.channel.GetCoefficients();
+        for (auto& coefficient : coefficients)
+        {
+            coefficient *= std::sqrt(found->second);
+        }
+        user.channel = MimoChannelMatrix(user.channel.GetNumSubcarriers(),
+                                         user.channel.GetNumRxAntennas(),
+                                         user.channel.GetNumTxAntennas(),
+                                         std::move(coefficients));
+    }
+    return BuildInversePrecoder(weighted,
+                                streamMappings,
+                                rankTolerance,
+                                true,
+                                static_cast<double>(snapshot.users.size()));
+}
+
 const MimoPrecodingMatrix&
 DlMuMimoPrecodingMatrix::GetPrecodingMatrix() const
 {

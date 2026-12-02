@@ -276,6 +276,13 @@ SionnaDlMuMimoScheduler::Configure(Ptr<WifiNetDevice> apDevice,
     m_stationBindings = std::move(stationBindings);
     m_spectrumModel = spectrumModel;
     m_snapshotProvider = std::move(snapshotProvider);
+    if (runtimeConfiguration.precoder == DlMuMimoRuntimePrecoder::MMSE)
+    {
+        // One SNR source for MMSE, rate selection and the PHY: this scheduler's link budget.
+        runtimeConfiguration.userReferenceSnr = [this](const MultiUserChannel& user) {
+            return ReferenceSnr(user, RuPowerW());
+        };
+    }
     m_runtimeConfiguration = runtimeConfiguration;
     m_runtime.emplace(std::move(runtimeConfiguration));
     m_scheduling = scheduling;
@@ -393,8 +400,8 @@ SionnaDlMuMimoScheduler::MuVector(const std::vector<Candidate>& users) const
     return tx;
 }
 
-void
-SionnaDlMuMimoScheduler::UpdateRateSnapshot(const MultiUserChannelSnapshot& snapshot)
+double
+SionnaDlMuMimoScheduler::RuPowerW() const
 {
     const auto mask = m_phy->GetTxMaskRejectionParams();
     auto psd = WifiSpectrumValueHelper::CreateHeOfdmTxPowerSpectralDensity(
@@ -405,6 +412,22 @@ SionnaDlMuMimoScheduler::UpdateRateSnapshot(const MultiUserChannelSnapshot& snap
     for (const auto& range : HeRu::GetSubcarrierGroup(m_allowedWidth, HeRu::GetRuType(m_allowedWidth), 1))
         for (int sc = range.first; sc <= range.second; ++sc)
             power += (*psd)[center + sc] * 78125.0;
+    return power;
+}
+
+double
+SionnaDlMuMimoScheduler::ReferenceSnr(const MultiUserChannel& user, double ruPowerW) const
+{
+    return WifiLinkBudget::Calculate(
+        WToDbm(ruPowerW) + Station(user.userId)->GetPhy()->GetRxGain(), user.widebandLossDb,
+        m_allowedWidth * 1e6, 290, m_spectrumModel->GetReceiverNoiseFigureDb())
+        .GetReferenceSnrLinear();
+}
+
+void
+SionnaDlMuMimoScheduler::UpdateRateSnapshot(const MultiUserChannelSnapshot& snapshot)
+{
+    const double power = RuPowerW();
     std::vector<double> rxGains;
     for (const auto& b : m_stationBindings) rxGains.push_back(b.stationDevice->GetPhy()->GetRxGain());
     bool same = m_rateSnapshot && power == m_ruPower && rxGains == m_rxGains &&
@@ -442,16 +465,15 @@ SionnaDlMuMimoScheduler::GroupRates(const std::vector<Candidate>& users,
     for (const auto& u : group.users)
     {
         mappings.push_back({u.userId, 0});
-        const auto rx = Station(u.userId)->GetPhy();
-        const auto budget = WifiLinkBudget::Calculate(
-            WToDbm(m_ruPower) + rx->GetRxGain(), u.widebandLossDb, m_allowedWidth * 1e6, 290,
-            m_spectrumModel->GetReceiverNoiseFigureDb());
-        snrs.push_back({u.userId, budget.GetReferenceSnrLinear(), 0});
+        snrs.push_back({u.userId, ReferenceSnr(u, m_ruPower), 0});
     }
-    const auto precoding = m_runtimeConfiguration.precoder == DlMuMimoRuntimePrecoder::ZERO_FORCING
-        ? DlMuMimoPrecodingMatrix::ZeroForcing(group, mappings, m_runtimeConfiguration.rankTolerance)
-        : DlMuMimoPrecodingMatrix::RegularizedZeroForcing(group, mappings,
-            m_runtimeConfiguration.rzfAlpha, m_runtimeConfiguration.rankTolerance);
+    const auto& cfg = m_runtimeConfiguration;
+    const auto precoding = cfg.precoder == DlMuMimoRuntimePrecoder::ZERO_FORCING
+        ? DlMuMimoPrecodingMatrix::ZeroForcing(group, mappings, cfg.rankTolerance)
+        : cfg.precoder == DlMuMimoRuntimePrecoder::MMSE
+        ? DlMuMimoPrecodingMatrix::Mmse(group, mappings, snrs, cfg.rankTolerance)
+        : DlMuMimoPrecodingMatrix::RegularizedZeroForcing(group, mappings, cfg.rzfAlpha,
+                                                          cfg.rankTolerance);
     const auto link = DlMuMimoLinkModel::Calculate(group, precoding, snrs);
     const auto bins = HeDataToneMask::GetDataBins(m_allowedWidth, HeRu::GetRuType(m_allowedWidth), 1,
         group.users.front().channel.GetNumSubcarriers() / 2);

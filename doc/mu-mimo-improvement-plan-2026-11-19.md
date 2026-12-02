@@ -74,7 +74,7 @@ These follow the workspace `README.md`:
 | 6.5 | Per-transmitter adapter state, consistent CSI for the SU fallback (done 27 Nov 2026) | M | 6.3 |
 | 6.6 | Quantized MU feedback | L | 6.5 |
 | 6.7 | Sounding airtime and sounding-driven CSI age | L | 6.6 |
-| 6.8 | SNR-aware MMSE precoder | S | 6.3 |
+| 6.8 | SNR-aware MMSE precoder (done 2 Dec 2026) | S | 6.3 |
 | 6.9 | Multi-antenna stations and several streams per station | L | 6.8 |
 | 6.10 | Several APs | M | 6.9 |
 | 6.11 | Phase example and end-to-end comparison | M | 6.1–6.10 |
@@ -328,6 +328,12 @@ Sionna-backed runs.
 runtime timing types, monolith option, tests, docs.
 
 ### 6.8 SNR-aware MMSE precoder
+
+**Status.** Done on 2 December 2026; protocol 7.26 and 7.28. The scheduler
+supplies $\rho_u$ from its link budget through
+`DlMuMimoRuntimeConfiguration::userReferenceSnr`, so unequal station RX gains
+need no restriction. With unequal $\rho_u$ this MMSE balances SINRs (model
+section 5.14).
 
 **Problem.** RZF runs on the unit-normalized CFR with a free $\alpha$. With
 unequal path losses, that is not the MMSE precoder.

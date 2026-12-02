@@ -132,6 +132,16 @@ ValidateConfiguration(const DlMuMimoRuntimeConfiguration& configuration)
             Reject("RZF alpha must be finite and positive");
         }
         break;
+    case DlMuMimoRuntimePrecoder::MMSE:
+        if (configuration.rzfAlpha != 0.0)
+        {
+            Reject("MMSE does not accept an RZF regularization parameter");
+        }
+        if (!configuration.userReferenceSnr)
+        {
+            Reject("MMSE requires a per-user reference SNR source (userReferenceSnr)");
+        }
+        break;
     default:
         Reject("unknown runtime precoder");
     }
@@ -316,6 +326,18 @@ SelectPrecoder(const MultiUserChannelSnapshot& snapshot,
             return DlMuMimoPrecodingMatrix::ZeroForcing(snapshot,
                                                         mappings,
                                                         configuration.rankTolerance);
+        }
+        if (configuration.precoder == DlMuMimoRuntimePrecoder::MMSE)
+        {
+            std::vector<DlMuMimoUserSnr> snrs;
+            for (const auto& user : snapshot.users)
+            {
+                snrs.push_back({user.userId, configuration.userReferenceSnr(user)});
+            }
+            return DlMuMimoPrecodingMatrix::Mmse(snapshot,
+                                                 mappings,
+                                                 snrs,
+                                                 configuration.rankTolerance);
         }
         return DlMuMimoPrecodingMatrix::RegularizedZeroForcing(
             snapshot,

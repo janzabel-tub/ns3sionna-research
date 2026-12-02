@@ -23,6 +23,15 @@ struct DlMuMimoStreamMapping
     uint32_t userStream;
 };
 
+/** Total received SNR for one user's orthogonal allocation before small-scale CFR weighting. */
+struct DlMuMimoUserSnr
+{
+    uint32_t userId;
+    double referenceSnrLinear;
+    /** Users in different groups are orthogonal and do not interfere. */
+    uint32_t orthogonalityGroup{0};
+};
+
 /**
  * \ingroup sionna
  * Fixed joint downlink precoder W[k]=[W_1[k],...,W_U[k]].
@@ -61,6 +70,18 @@ class DlMuMimoPrecodingMatrix
         const MultiUserChannelSnapshot& snapshot,
         const std::vector<DlMuMimoStreamMapping>& streamMappings,
         double alpha,
+        double rankTolerance = MimoSvdPrecodingOptions::DEFAULT_RANK_TOLERANCE);
+
+    /**
+     * Derive the SNR-aware MMSE precoder W~ = Hr^H (Hr Hr^H + U I)^-1 with
+     * Hr = diag(sqrt(rho_u)) H, where rho_u is each user's referenceSnrLinear
+     * as in DlMuMimoLinkModel. It is RZF on Hr with alpha = U; the stream,
+     * rank and normalization rules are those of ZeroForcing.
+     */
+    static DlMuMimoPrecodingMatrix Mmse(
+        const MultiUserChannelSnapshot& snapshot,
+        const std::vector<DlMuMimoStreamMapping>& streamMappings,
+        const std::vector<DlMuMimoUserSnr>& userSnrs,
         double rankTolerance = MimoSvdPrecodingOptions::DEFAULT_RANK_TOLERANCE);
 
     const MimoPrecodingMatrix& GetPrecodingMatrix() const;
@@ -112,15 +133,6 @@ class DlMuMimoLinkResult
   private:
     friend class DlMuMimoLinkModel;
     std::vector<DlMuMimoUserResult> m_users;
-};
-
-/** Total received SNR for one user's orthogonal allocation before small-scale CFR weighting. */
-struct DlMuMimoUserSnr
-{
-    uint32_t userId;
-    double referenceSnrLinear;
-    /** Users in different groups are orthogonal and do not interfere. */
-    uint32_t orthogonalityGroup{0};
 };
 
 /**

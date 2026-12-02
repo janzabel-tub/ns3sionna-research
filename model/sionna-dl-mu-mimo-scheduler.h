@@ -177,6 +177,10 @@ class SionnaDlMuMimoScheduler : public MultiUserScheduler
     static uint8_t MaxMcs(bool ldpc);
     uint16_t GuardIntervalNs() const;
     WifiTxVector MuVector(const std::vector<Candidate>& users) const;
+    /** AP transmit power on the full-band RU of the current allowed width, in W. */
+    double RuPowerW() const;
+    /** Link-budget reference SNR of one user; the single SNR source for rates and MMSE. */
+    double ReferenceSnr(const MultiUserChannel& user, double ruPowerW) const;
     void UpdateRateSnapshot(const MultiUserChannelSnapshot& snapshot);
     const RateTable& GroupRates(const std::vector<Candidate>& users,
                                 const MultiUserChannelSnapshot& snapshot);

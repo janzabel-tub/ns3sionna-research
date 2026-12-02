@@ -873,9 +873,9 @@ RunSimulation(  const std::string environment,
         runtime.groupingMode = DlMuMimoGroupingMode::FIXED;
         for (uint32_t userId = 1; userId <= numStas; ++userId)
             runtime.requestedUserIds.push_back(userId);
-        runtime.precoder = g_options.precoding == "zf"
-                              ? DlMuMimoRuntimePrecoder::ZERO_FORCING
-                              : DlMuMimoRuntimePrecoder::REGULARIZED_ZERO_FORCING;
+        runtime.precoder = g_options.precoding == "zf"     ? DlMuMimoRuntimePrecoder::ZERO_FORCING
+                           : g_options.precoding == "mmse" ? DlMuMimoRuntimePrecoder::MMSE
+                                                           : DlMuMimoRuntimePrecoder::REGULARIZED_ZERO_FORCING;
         if (g_options.precoding == "rzf") runtime.rzfAlpha = g_options.rzfAlpha;
         // Default timing: ideal current CSI; no invented historical channels.
         mimo.dlMu = runtime;
@@ -1463,7 +1463,7 @@ main(int argc, char* argv[])
     cmd.AddValue("arrayRows", "Array rows; must divide antennaCount", g_options.arrayRows);
     cmd.AddValue("antennaSpacingLambda", "Array spacing in wavelengths", g_options.antennaSpacingLambda);
     cmd.AddValue("streams", "Streams per STA; must be 1", g_options.streams);
-    addString("precoding", "zf or rzf; ideal current CSI, common total AP power", g_options.precoding);
+    addString("precoding", "zf, rzf or mmse (SNR-aware); ideal current CSI, common total AP power", g_options.precoding);
     addString("muGrouping", "adaptive eligible groups or fixed configured group", g_options.muGrouping);
     addString("muRateControl", "ideal-csi MU rates or station-manager legacy rates", g_options.muRateControl);
     cmd.AddValue("rzfAlpha", "Required positive regularization when precoding=rzf", g_options.rzfAlpha);
@@ -1517,7 +1517,8 @@ main(int argc, char* argv[])
                     maxStas <= g_options.antennaCount,
                 "require 1--8 AP antennas, at least one per STA (antennaCount >= sim_max_stas), "
                 "streams=1, and arrayRows dividing antennaCount");
-        Require(g_options.precoding == "zf" || g_options.precoding == "rzf", "precoding must be zf or rzf");
+        Require(g_options.precoding == "zf" || g_options.precoding == "rzf" || g_options.precoding == "mmse",
+                "precoding must be zf, rzf or mmse");
         Require(g_options.precoding != "rzf" ||
                     (std::isfinite(g_options.rzfAlpha) && g_options.rzfAlpha > 0),
                 "rzf requires an explicit finite positive rzfAlpha");

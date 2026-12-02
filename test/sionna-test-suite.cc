@@ -49,6 +49,7 @@
 #include "ns3/wifi-spectrum-value-helper.h"
 #include "ns3/wifi-tx-vector.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <complex>
@@ -4634,6 +4635,133 @@ class DlMuMimoZfRzfRejectionTest : public TestCase
     }
 };
 
+class DlMuMimoMmseTest : public TestCase
+{
+  public:
+    DlMuMimoMmseTest()
+        : TestCase("downlink MMSE matches RZF, ZF and MRT limits and rejects invalid input")
+    {
+    }
+
+  private:
+    // Largest coefficient difference between two precoders of equal shape.
+    static double MaxDifference(const DlMuMimoPrecodingMatrix& a, const DlMuMimoPrecodingMatrix& b)
+    {
+        double maximum = 0.0;
+        for (std::size_t i = 0; i < a.GetPrecodingMatrix().GetCoefficients().size(); ++i)
+        {
+            maximum = std::max(maximum,
+                               std::abs(a.GetPrecodingMatrix().GetCoefficients()[i] -
+                                        b.GetPrecodingMatrix().GetCoefficients()[i]));
+        }
+        return maximum;
+    }
+
+    void DoRun() override
+    {
+        // Two users, three TX antennas, four frequency-selective tones.
+        MimoChannelMatrix user3(4, 1, 3);
+        MimoChannelMatrix user9(4, 1, 3);
+        for (uint32_t sc = 0; sc < 4; ++sc)
+        {
+            for (uint32_t tx = 0; tx < 3; ++tx)
+            {
+                user3.Set(sc, 0, tx, std::polar(1.0 + 0.3 * tx, 0.7 * sc + 1.1 * tx));
+                user9.Set(sc, 0, tx, std::polar(0.8 + 0.2 * sc, -0.4 * sc + 2.3 * tx));
+            }
+        }
+        const auto snapshot = MakeDlMuSnapshot({{3, user3}, {9, user9}});
+        const std::vector<DlMuMimoStreamMapping> mappings{{3, 0}, {9, 0}};
+
+        const double rho = 40.0;
+        const auto mmse = DlMuMimoPrecodingMatrix::Mmse(snapshot, mappings, {{9, rho}, {3, rho}});
+        const auto rzf = DlMuMimoPrecodingMatrix::RegularizedZeroForcing(snapshot, mappings, 2.0 / rho);
+        NS_TEST_ASSERT_MSG_EQ_TOL(MaxDifference(mmse, rzf), 0.0, 1e-12,
+                                  "equal-SNR MMSE differs from RZF with alpha = U/rho");
+        const auto repeated = DlMuMimoPrecodingMatrix::Mmse(snapshot, mappings, {{3, rho}, {9, rho}});
+        NS_TEST_ASSERT_MSG_EQ(MaxDifference(mmse, repeated), 0.0, "MMSE is not deterministic");
+
+        const auto highSnr = DlMuMimoPrecodingMatrix::Mmse(snapshot, mappings, {{3, 1e12}, {9, 1e12}});
+        const auto zf = DlMuMimoPrecodingMatrix::ZeroForcing(snapshot, mappings);
+        NS_TEST_ASSERT_MSG_EQ_TOL(MaxDifference(highSnr, zf), 0.0, 1e-9,
+                                  "MMSE does not converge to ZF at high SNR");
+
+        // Low, unequal SNRs: every column points along its user's matched filter h_u^H.
+        const auto lowSnr = DlMuMimoPrecodingMatrix::Mmse(snapshot, mappings, {{3, 1e-12}, {9, 3e-12}});
+        for (uint32_t sc = 0; sc < 4; ++sc)
+        {
+            NS_TEST_ASSERT_MSG_EQ_TOL(lowSnr.GetPrecodingMatrix().GetPower(sc), 2.0, 1e-12,
+                                      "MMSE changed the total-power contract");
+            for (uint32_t column = 0; column < 2; ++column)
+            {
+                const auto& h = column == 0 ? user3 : user9;
+                std::complex<double> inner{0.0, 0.0};
+                double wNorm = 0.0;
+                double hNorm = 0.0;
+                for (uint32_t tx = 0; tx < 3; ++tx)
+                {
+                    const auto w = lowSnr.GetPrecodingMatrix().Get(sc, tx, column);
+                    inner += h.Get(sc, 0, tx) * w;
+                    wNorm += std::norm(w);
+                    hNorm += std::norm(h.Get(sc, 0, tx));
+                }
+                NS_TEST_ASSERT_MSG_EQ_TOL(std::abs(inner) / std::sqrt(wNorm * hNorm), 1.0, 1e-9,
+                                          "low-SNR MMSE column is not the matched filter");
+            }
+        }
+
+        auto expectRejected = [this](const auto& operation, const std::string& reason) {
+            bool rejected = false;
+            try
+            {
+                operation();
+            }
+            catch (const std::invalid_argument&)
+            {
+                rejected = true;
+            }
+            NS_TEST_ASSERT_MSG_EQ(rejected, true, reason);
+        };
+        for (const double bad : {0.0,
+                                 -1.0,
+                                 std::numeric_limits<double>::infinity(),
+                                 std::numeric_limits<double>::quiet_NaN()})
+        {
+            expectRejected([&]() { DlMuMimoPrecodingMatrix::Mmse(snapshot, mappings, {{3, bad}, {9, rho}}); },
+                           "an invalid MMSE reference SNR was accepted");
+        }
+        expectRejected([&]() { DlMuMimoPrecodingMatrix::Mmse(snapshot, mappings, {{3, rho}}); },
+                       "a missing MMSE user SNR was accepted");
+        expectRejected([&]() { DlMuMimoPrecodingMatrix::Mmse(snapshot, mappings, {{3, rho}, {3, rho}, {9, rho}}); },
+                       "a duplicate MMSE user SNR was accepted");
+        expectRejected([&]() { DlMuMimoPrecodingMatrix::Mmse(snapshot, mappings, {{3, rho}, {7, rho}}); },
+                       "an MMSE SNR for an absent user was accepted");
+        expectRejected([&]() { DlMuMimoPrecodingMatrix::Mmse(snapshot, {{3, 0}, {3, 1}, {9, 0}}, {{3, rho}, {9, rho}}); },
+                       "MMSE accepted several streams per user");
+        expectRejected([&]() { DlMuMimoPrecodingMatrix::Mmse(snapshot, {{3, 0}}, {{3, rho}, {9, rho}}); },
+                       "MMSE accepted a missing user stream");
+        expectRejected([&]() { DlMuMimoPrecodingMatrix::Mmse(snapshot, mappings, {{3, rho}, {9, rho}}, 0.0); },
+                       "MMSE accepted an invalid rank tolerance");
+        MimoChannelMatrix parallel(1, 1, 2);
+        parallel.Set(0, 0, 0, {1.0, 0.0});
+        parallel.Set(0, 0, 1, {1.0, 0.0});
+        expectRejected([&]() {
+            DlMuMimoPrecodingMatrix::Mmse(MakeDlMuSnapshot({{3, parallel}, {9, parallel}}), mappings,
+                                          {{3, rho}, {9, rho}});
+        }, "MMSE accepted a rank-deficient group");
+        auto nonFinite = snapshot;
+        nonFinite.users[1].channel.Set(0, 0, 1, {std::numeric_limits<double>::quiet_NaN(), 0.0});
+        expectRejected([&]() { DlMuMimoPrecodingMatrix::Mmse(nonFinite, mappings, {{3, rho}, {9, rho}}); },
+                       "MMSE accepted a non-finite snapshot");
+        MimoChannelMatrix multipleRx(1, 2, 3);
+        multipleRx.Set(0, 0, 0, {1.0, 0.0});
+        multipleRx.Set(0, 1, 1, {1.0, 0.0});
+        expectRejected([&]() {
+            DlMuMimoPrecodingMatrix::Mmse(MakeDlMuSnapshot({{3, multipleRx}}), {{3, 0}}, {{3, rho}});
+        }, "MMSE accepted a multi-antenna receiver");
+    }
+};
+
 class DlMuMimoRejectionTest : public TestCase
 {
   public:
@@ -6212,6 +6340,7 @@ class SionnaTestSuite : public TestSuite
         AddTestCase(new HeDlMuMimoTwoApStateTest, TestCase::QUICK);
         AddTestCase(new DlMuMimoZfRzfAnalyticalTest, TestCase::QUICK);
         AddTestCase(new DlMuMimoZfRzfRejectionTest, TestCase::QUICK);
+        AddTestCase(new DlMuMimoMmseTest, TestCase::QUICK);
         AddTestCase(new DlMuMimoRejectionTest, TestCase::QUICK);
     }
 };

@@ -223,6 +223,22 @@ class DlMuMimoRuntimeSelectionTest : public TestCase
         NS_TEST_ASSERT_MSG_EQ(SamePrecoder(rzf.GetPrecoding(), expectedRzf),
                               true,
                               "runtime RZF differs from the Phase-4.3 factory");
+
+        auto mmseConfiguration = rzfConfiguration;
+        mmseConfiguration.precoder = DlMuMimoRuntimePrecoder::MMSE;
+        mmseConfiguration.rzfAlpha = 0.0;
+        mmseConfiguration.userReferenceSnr = [](const MultiUserChannel& user) {
+            return 10.0 * user.userId;
+        };
+        DlMuMimoRuntime mmseRuntime(mmseConfiguration);
+        const auto mmse =
+            mmseRuntime.SelectAndStore(42, MakeSnapshot(), MakeInfo(), Bindings(), NanoSeconds(0));
+        const auto expectedMmse = DlMuMimoPrecodingMatrix::Mmse(mmse.GetSnapshot(),
+                                                                {{12, 0}, {3, 0}},
+                                                                {{3, 30.0}, {12, 120.0}});
+        NS_TEST_ASSERT_MSG_EQ(SamePrecoder(mmse.GetPrecoding(), expectedMmse),
+                              true,
+                              "runtime MMSE differs from the factory with the configured SNRs");
     }
 };
 
@@ -268,6 +284,14 @@ class DlMuMimoRuntimeRejectionTest : public TestCase
         expectRejected(
             [&]() { static_cast<void>(DlMuMimoRuntime(invalid)); },
             "an SU reconstructed precoder was accepted as MU channel feedback");
+        auto mmse = config;
+        mmse.precoder = DlMuMimoRuntimePrecoder::MMSE;
+        expectRejected([&]() { static_cast<void>(DlMuMimoRuntime(mmse)); },
+                       "MMSE was accepted without a per-user SNR source");
+        mmse.userReferenceSnr = [](const MultiUserChannel&) { return 1.0; };
+        mmse.rzfAlpha = 0.5;
+        expectRejected([&]() { static_cast<void>(DlMuMimoRuntime(mmse)); },
+                       "MMSE accepted an RZF regularization parameter");
 
         auto eht = MakeInfo();
         eht.txParams.m_txVector.SetPreambleType(WIFI_PREAMBLE_EHT_MU);
