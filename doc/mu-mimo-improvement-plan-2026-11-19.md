@@ -72,7 +72,7 @@ These follow the workspace `README.md`:
 | 6.3 | Scheduler as ns-3 object, shared rate scoring, stock snapshot provider (done 27 Nov 2026) | M | 6.2 |
 | 6.4 | Same rate-selection class for SU and MU (done 27 Nov 2026) | M | 6.3 |
 | 6.5 | Per-transmitter adapter state, consistent CSI for the SU fallback (done 27 Nov 2026) | M | 6.3 |
-| 6.6 | Quantized MU feedback | L | 6.5 |
+| 6.6 | Quantized MU feedback (done 2 Dec 2026) | L | 6.5 |
 | 6.7 | Sounding airtime and sounding-driven CSI age | L | 6.6 |
 | 6.8 | SNR-aware MMSE precoder (done 2 Dec 2026) | S | 6.3 |
 | 6.9 | Multi-antenna stations and several streams per station | L | 6.8 |
@@ -254,8 +254,8 @@ tests, docs.
 
 ### 6.6 Quantized MU feedback
 
-**Status.** Implemented and documented on 2 December 2026 (protocol 7.27);
-build and tests pending. Decided with the user: per-tone 4-bit delta SNR is
+**Status.** Done on 2 December 2026; protocol 7.27 and 7.28. The live
+ray-tracing comparison is still open (ai1's GPU was busy). Decided with the user: per-tone 4-bit delta SNR is
 modelled and counted in the report size; the average SNR is counted but used
 exactly; the tone list is written from memory and documented as unchecked;
 the SU fallback uses the SU codebook of the same resolution. Found on the way:

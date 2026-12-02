@@ -2242,3 +2242,45 @@ noch von $N_g=16$ zu $N_g=4$; Delta-SNR auf 1 dB gerundet und auf
 $[-8,7]$ dB begrenzt. `dl-mu-mimo-runtime`: Precoder gleich ZF auf der Schätzung,
 gespeicherter Snapshot gleich dem wahren Kanal, Ablehnung von SU-Codebook,
 $N_g=2$, festem Precoder und Nicht-HE-Raster. Testergebnisse: Abschnitt 7.28.
+
+### 7.28 Abschlusslauf 6.6 und 6.8
+
+Stand 2. Dezember 2026, ai1 (Arbeitsbaum des Nutzers `~/ns-allinone-3.40/ns-3.40`,
+Stand `2fc43d5`, `sionna-venv`). Bestanden, nacheinander ausgeführt:
+`sionna-mimo-csi-feedback` (vier Fälle, davon zwei neu), `dl-mu-mimo-runtime`
+(sieben Fälle), `sionna` (mit `DlMuMimoMmseTest`), `dl-mu-mimo-ru`,
+`he-dl-mu-spectrum-ru`, `ul-mu-mimo`, `he-ul-mu-mimo-phy-adapter`,
+`he-effective-sinr-mapping`, `sionna-ideal-rate` sowie die sechs
+`sionna-example-*`-Suites. Deren Referenzen sind bytegleich, darunter
+`sionna-example-mumimo` mit `PERFECT_CHANNEL` und die SU-Precoding-Läufe mit
+grober quantisierter Rückmeldung bei zwei Sendeantennen: Die korrigierte
+Givens-Reihenfolge ändert sie nicht. Die Python-Vertragstests liefen nicht,
+weil kein Python-Code unter `model/ns3sionna` geändert wurde; das neue
+Werkzeug prüft sich selbst (Rekonstruktion, Abstand zur Entscheidungsgrenze,
+Tonanzahlen). Die ns-3-Kernsuites liefen nicht, weil sich kein Kernpatch
+geändert hat.
+
+Mittlere IUI relativ zur Nutzleistung mit ZF auf der Schätzung, über alle
+Datentöne, drei Nutzer, vier Sendeantennen und 20 feste frequenzselektive
+Kanäle mit sechs Pfaden (Ausgabe des Tests):
+
+| Codebook | $N_g=16$ | $N_g=4$ |
+|---|---|---|
+| $(7,5)$ | 0,0230 (−16,4 dB) | 0,00302 (−25,2 dB) |
+| $(9,7)$ | 0,0215 (−16,7 dB) | 0,00153 (−28,2 dB) |
+
+Bei $N_g=16$ dominiert der über die Gruppe gehaltene Wert; die Winkelauflösung
+wirkt erst bei $N_g=4$. Grob begrenzt das die SINR auf diesen Kanälen auf
+16 bis 28 dB, unabhängig von der Sendeleistung.
+
+Der geplante Live-Vergleich mit Raytracing (Apartment, zwei Stationen in den
+Zonen 0 und 2, vier AP-Antennen, 20 dBm; perfekte, grobe und feine Rückmeldung
+mit $N_g$ 4 und 16 sowie MMSE) lief nicht: Die GPU von ai1 war durch einen
+anderen Nutzer belegt (99 % Auslastung, 72 GB), und der Nutzer hatte die Läufe
+nur bei freiem Server freigegeben. Er bleibt offen.
+
+Umgebung: Ein Build hing zweimal über 20 Minuten. Die Compiler warteten im
+Zustand D auf eine Seite des vorkompilierten Headers
+`cmake-cache/CMakeFiles/stdlib_pch_exec.dir/cmake_pch.hxx.gch` im NFS-Home.
+Eine inhaltsgleiche Kopie (neuer Inode, gleiche Änderungszeit) und
+`CCACHE_DISABLE=1` beheben das, ohne einen Neubau auszulösen.

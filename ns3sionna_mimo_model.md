@@ -13,7 +13,7 @@ stehen nicht mehr hier, sondern in den folgenden Dokumenten:
 - [Phase-5-Messvertrag](doc/phase5-messvertrag.md): Kalibrier-, Studien-,
   Cache-/IPC- und Reproduzierbarkeitswerkzeuge (der frühere Abschnitt 5.19).
 - [MU-MIMO-Verbesserungsplan](doc/mu-mimo-improvement-plan-2026-11-19.md):
-  Phase 6; die Teilphasen 6.1 bis 6.5 sind abgeschlossen.
+  Phase 6; die Teilphasen 6.1 bis 6.6 und 6.8 sind abgeschlossen.
 
 ## 1. Ziel, Abgrenzung und aktueller Stand
 
@@ -119,7 +119,7 @@ Small-Scale-Fading und der skalare Wideband-Verlust bestimmt die Referenz-SNR.
 | 4 | MU-MIMO: Snapshot, festes/ZF/RZF-Precoding, HE-DL-MU-PHY, Laufzeit-CSI, Downlink-Scheduler, UL-Kern und HE-TB-Adapter | im dokumentierten Umfang abgeschlossen; UL ohne Trigger-Scheduler |
 | 5 | Kalibrierpilot, Kanal- und Cachestudien, R1–R6 Reproduzierbarkeit und Backends | im dokumentierten Umfang abgeschlossen |
 | nach 5 | allgemeine BER-Abbildung (5.20), reziproker HE-Rückkanal (5.21), adaptive MU-Gruppierung und ideale MU-Raten (5.22), HE-Kanäle bis 160 MHz, UDP-Transport | implementiert |
-| 6 | MU-MIMO-Realismus und faire SU/MU-Vergleiche | 6.1–6.5 abgeschlossen; 6.6–6.11 geplant, siehe Verbesserungsplan |
+| 6 | MU-MIMO-Realismus und faire SU/MU-Vergleiche | 6.1–6.6 und 6.8 abgeschlossen; 6.7 und 6.9–6.11 geplant, siehe Verbesserungsplan |
 
 Abnahmekriterien und Belege je Unterphase stehen im
 [Protokoll](doc/mimo-entwicklung-und-validierung.md).
@@ -2833,7 +2833,7 @@ Verdrahtung (konstantes Spectrummodell vor dem Adapter) empfing die PHY in allen
 
 Datierte Läufe, Messwerte und Abnahmebelege stehen im
 [Entwicklungs- und Validierungsprotokoll](doc/mimo-entwicklung-und-validierung.md)
-(Abschnitte 7.1–7.25). Hier steht der dauerhaft gültige Prüfumfang.
+(Abschnitte 7.1–7.28). Hier steht der dauerhaft gültige Prüfumfang.
 
 | Suite oder Prüfung | Inhalt |
 | --- | --- |
@@ -2851,7 +2851,8 @@ Datierte Läufe, Messwerte und Abnahmebelege stehen im
 | MATLAB | unabhängige Gegenprüfungen in `doc/mu-mimo-matlab-validation.md` und `doc/he-error-matlab-validation.md` |
 
 Die letzten dokumentierten Gesamtläufe stehen in den Protokollabschnitten 7.18
-(9. November 2026, sieben native Suites) und 7.19 (10. November 2026).
+(9. November 2026, sieben native Suites) und 7.19 (10. November 2026); der
+Phase-6-Prüfumfang lief zuletzt am 2. Dezember 2026 (Abschnitt 7.28).
 
 ### 7.1 Konsistenzprüfung des MU-Beispiels
 
@@ -3045,11 +3046,11 @@ eingeplant. Abgeschlossen sind 6.1 (PHY-Wirkung des MU-Beispiels und
 PER-Konsistenzprüfung, Abschnitt 7.1), 6.2 (standardkonformer MU-TxVector),
 6.3 (Scheduler als ns-3-Objekt mit Standardprovider), 6.4 (gleiche
 Ratenwahlklasse für SU und MU, Abschnitt 5.24) und 6.5 (senderbezogener
-Adapterzustand, SU-Fallback mit CSI zu $t_\mathrm{csi}$), dazu der
-Codierungspatch für HE-Empfänger (Abschnitt 5.23). Offen sind quantisierte
-MU-Rückmeldung, Sounding-Overhead mit gealterter CSI, ein SNR-basierter
-MMSE-Precoder, Mehrantennen-Stationen mit mehreren Streams je Station (6.9),
-mehrere APs (6.10) und das Phasenbeispiel 6.11.
+Adapterzustand, SU-Fallback mit CSI zu $t_\mathrm{csi}$), 6.6 (komprimierte
+MU-Rückmeldung, Abschnitt 5.25) und 6.8 (SNR-gewichtetes MMSE, Abschnitt 5.14),
+dazu der Codierungspatch für HE-Empfänger (Abschnitt 5.23). Offen sind
+Sounding-Overhead mit gealterter CSI (6.7), Mehrantennen-Stationen mit mehreren
+Streams je Station (6.9), mehrere APs (6.10) und das Phasenbeispiel 6.11.
 UL-MU im Simulationsablauf, strahlmusterabhängige Interferenz, koordinierte
 Multi-AP-Verfahren und EHT bleiben danach offen.
 
