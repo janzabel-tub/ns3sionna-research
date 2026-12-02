@@ -2198,3 +2198,47 @@ senkt hier die Summenrate. Eine Überlegenheit gegenüber ZF oder RZF wird nicht
 behauptet. Zum Vergleich ergibt das Wiener-Filter auf der ungewichteten CFR
 ($\alpha=\sum_u 1/\rho_u$) 11,61/29,63 dB und 13,70 bit/s/Hz bei 10/30 dB;
 es ist nicht implementiert.
+
+### 7.27 Teilphase 6.6: komprimierte MU-Rückmeldung
+
+Stand 2. Dezember 2026. Mit `QUANTIZED_CHANNEL` gruppiert und präcodiert der AP
+auf seiner Schätzung aus HE-MU-Rückmeldung: Givens-Winkel mit $(7,5)$ oder
+$(9,7)$, 4-Bit-Delta-SNR, Tongruppierung $N_g$ 4 oder 16, Haltewert des
+nächsten Feedbacktons (Modelldokument, Abschnitt 5.25). Die PHY rechnet weiter
+auf dem wahren Kanal; die `IDEAL_CSI`-Raten kommen aus der Schätzung; der
+SU-Fallback nutzt das SU-Codebook gleicher Auflösung. `PERFECT_CHANNEL` bleibt
+unverändert.
+
+**Korrektur der Givens-Reihenfolge.** Die bestehende Kodierung setzte das
+Produkt der Rotationen als $G_{N,i}^T\cdots G_{i+1,i}^T$ zusammen, IEEE 802.11
+Gl. 19-79 als $G_{i+1,i}^T\cdots G_{N,i}^T$. Kodierung und Rekonstruktion waren
+untereinander konsistent, die Winkel aber für $N_\mathrm{tx}\geq3$ nicht die des
+Standards: Für einen zufälligen 4×1-Vektor ergab eine Rekonstruktion nach dem
+Standard aus den alten Winkeln einen Fehler von 0,21. Seit 6.6 folgen Kodierung
+und Rekonstruktion dem Standard. Referenzen ändern sich nicht: Alle
+ExampleAsTest-Läufe mit quantisierter SU-Rückmeldung verwenden zwei
+Sendeantennen, für die beide Reihenfolgen gleich sind, und die bestehenden
+Feedbacktests prüfen Hin- und Rückweg. Die Gleichung stammt aus der
+Erinnerung an den Standardtext und ist noch nicht gegen das Dokument geprüft.
+
+**Referenzdaten.** `tools/generate_mu_feedback_reference.py` (NumPy, eigene
+Implementierung von Gl. 19-79, nächster Codebookwert) erzeugt
+`data/he_mu_feedback_angles.json` (je sechs Töne für $N_\mathrm{tx}=2,4,8$,
+beide MU-Codebooks; das Skript prüft den Abstand jedes Winkels zur
+Entscheidungsgrenze und die Rekonstruktion) und `data/he_feedback_tones.json`.
+Die Tonliste ist **nicht unabhängig**: Sie stammt wie die C++-Tabelle aus der
+Erinnerung an das Muster der IEEE-802.11ax-Tabelle und prüft nur die
+Übertragung in den Code. Offener Punkt: Abgleich mit der Tabelle des Standards
+durch jemanden mit Zugang.
+
+Neue Prüfungen in `sionna-mimo-csi-feedback`: Tonlisten und Anzahlen
+(64/20, 122/32, 250/64), Berichtsgröße
+$N_s((N_\mathrm{tx}-1)(b_\phi+b_\psi)+4)+8$ für 20/40/80 MHz, $N_\mathrm{tx}=2,4,8$
+und beide Codebooks; bitgenaue Winkelindizes gegen die NumPy-Referenz;
+unquantisierte Rückmeldung mit $N_g=1$ ergibt dieselbe ZF-SINR wie perfekte CSI
+(relativ $10^{-10}$); mittlere IUI über 20 feste frequenzselektive Kanäle
+(drei Nutzer, vier Sendeantennen, 20 MHz) steigt weder von $(7,5)$ zu $(9,7)$
+noch von $N_g=16$ zu $N_g=4$; Delta-SNR auf 1 dB gerundet und auf
+$[-8,7]$ dB begrenzt. `dl-mu-mimo-runtime`: Precoder gleich ZF auf der Schätzung,
+gespeicherter Snapshot gleich dem wahren Kanal, Ablehnung von SU-Codebook,
+$N_g=2$, festem Precoder und Nicht-HE-Raster. Testergebnisse: Abschnitt 7.28.

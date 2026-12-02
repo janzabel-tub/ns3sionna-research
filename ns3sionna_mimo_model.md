@@ -972,14 +972,16 @@ folgenden schmalen Vertrag:
   Gleichleistungs-SVD-Matrix mit \(1\leq N_s\leq N_\mathrm{tx}\);
 - HE mit höchstens acht und EHT mit höchstens 16 TX-Antennen;
 - das grobe SU-Codebook mit \(b_\phi=4,\ b_\psi=2\) sowie das feine
-  SU-Codebook mit \(b_\phi=6,\ b_\psi=4\);
+  SU-Codebook mit \(b_\phi=6,\ b_\psi=4\); seit Unterphase 6.6 zusätzlich
+  die HE-MU-Codebooks \((7,5)\) und \((9,7)\);
 - eine Matrix je modelliertem Subcarrier und einen unquantisierten
   Forschungsgrenzfall.
 
 Der Typ ist absichtlich kein serialisierter IEEE-802.11-Action-Frame.
 MIMO-Control-, Average-SNR-/CQI-Felder, MAC-Header, Segmentierung,
-Subcarriergruppierung \(N_g\), Interpolation, RU-/Partial-Bandwidth-Auswahl,
-MU-Exclusive-Feedback und die feineren MU-Codebooks sind nicht implementiert.
+Interpolation und RU-/Partial-Bandwidth-Auswahl sind nicht implementiert.
+Tongruppierung \(N_g\), MU-Codebooks und das Delta-SNR der MU-Rückmeldung
+nutzt nur die MU-Kanalschätzung aus Abschnitt 5.25.
 Wassergefülltes W[k] wird ebenfalls nicht als \(\mathbf V[k]\) ausgegeben,
 weil dessen Spalten nicht semi-unitär sind; die Richtungsrückmeldung und eine
 separate Leistungsallokation werden nicht fälschlich vermischt.
@@ -1009,13 +1011,24 @@ lautet. Die Rekonstruktion verwendet exakt
   \prod_{i=0}^{m-1}
     \mathbf D_i
     \left(
-      \mathbf G_{N_\mathrm{tx}-1,i}^{T}
-      \cdots
       \mathbf G_{i+1,i}^{T}
+      \cdots
+      \mathbf G_{N_\mathrm{tx}-1,i}^{T}
     \right)
   \right]
-  \mathbf I_{N_\mathrm{tx}\times N_s}.
+  \mathbf I_{N_\mathrm{tx}\times N_s},
 \]
+
+also die Reihenfolge aus IEEE 802.11, Gl. 19-79: $\mathbf G_{N_\mathrm{tx}-1,i}^T$
+wirkt zuerst. Encode dreht dazu die unteren Zeilen von oben nach unten in Zeile
+$i$: mit $t_i=|v_{i,i}|$ gilt
+$\psi_{l,i}=\operatorname{atan2}(|v_{l,i}|,t_{l-1})$ und
+$t_l=\sqrt{t_{l-1}^2+|v_{l,i}|^2}$. Bis Unterphase 6.6 stand das Produkt in
+umgekehrter Reihenfolge; Kodierung und Rekonstruktion waren untereinander
+konsistent, die Winkel für $N_\mathrm{tx}\geq3$ aber nicht die des Standards.
+Für $N_\mathrm{tx}\leq2$ ändert die Korrektur nichts (Protokoll 7.27). Die
+Gleichung ist hier aus der Erinnerung an den Standardtext wiedergegeben und
+noch nicht gegen das Dokument geprüft.
 
 Die flache Reihenfolge je Subcarrier ist für jede Stufe zuerst
 
@@ -1661,10 +1674,10 @@ CSI-Identität werden atomar abgelehnt.
 
 DlMuMimoFeedbackRepresentation unterscheidet vollständige perfekte
 MU-Kanalschätzung, quantisierte MU-Kanalschätzung und einen rekonstruierten
-SU-Precoder. In dieser Unterphase ist ausschließlich PERFECT_CHANNEL
-unterstützt. Die beiden anderen Varianten werden eindeutig abgelehnt;
-insbesondere wird ein SU-Precoder nicht als vollständige Mehrnutzer-CFR
-interpretiert. Install prüft zuerst den vollständigen Laufzeitschlüssel und
+SU-Precoder. Unterphase 4.5 unterstützte nur PERFECT_CHANNEL; seit
+Unterphase 6.6 ist QUANTIZED_CHANNEL unterstützt (Abschnitt 5.25). Ein
+rekonstruierter SU-Precoder wird weiter abgelehnt, weil er keine vollständige
+Mehrnutzer-CFR ist. Install prüft zuerst den vollständigen Laufzeitschlüssel und
 Zeitpunkt und übergibt erst danach genau den gespeicherten Snapshot und
 Precoder an SionnaSpectrumPropagationLossModel::SetDlMuMimoState.
 
@@ -2266,6 +2279,79 @@ bisherigen Einzeloptionen. Der SU-Fallback des MU-Schedulers sendet mit dem
 RemoteStationManager des AP und damit mit derselben Klasse wie SU. Die
 Stationen behalten Minstrel für ihre Uplinkrahmen.
 
+### 5.25 Komprimierte MU-Rückmeldung (Unterphase 6.6)
+
+Mit `DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL` gruppiert und präcodiert
+der AP nicht mit der wahren CSI-Zeit-CFR $h_u[k]\in\mathbb C^{1\times N_\mathrm{tx}}$,
+sondern mit seiner Schätzung $\hat h_u[k]$ aus der HE-MU-Rückmeldung jeder
+Station (`EstimateFromCompressedFeedback`, `DlMuMimoRuntime::ApplyFeedback`).
+Position $p$ der CFR ist Ton $p-N_\mathrm{sc}/2$.
+
+**Feedbacktöne.** Für die Vollband-RU meldet die Station auf den Tönen
+$\mathcal T(B,N_g)$:
+
+| $B$ | $N_g=4$ | $N_g=16$ | $N_s$ |
+|---|---|---|---|
+| 20 MHz | $-122$, $-120{:}4{:}-4$, $-2$ und gespiegelt | $-122$, $-116{:}16{:}-4$, $-2$ und gespiegelt | 64 / 20 |
+| 40 MHz | $-244{:}4{:}-4$ und gespiegelt | $-244{:}16{:}-4$ und gespiegelt | 122 / 32 |
+| 80 MHz | $-500{:}4{:}-4$ und gespiegelt | $-500{:}16{:}-4$ und gespiegelt | 250 / 64 |
+
+Die Liste ist aus der Erinnerung an das Muster der IEEE-802.11ax-Tabelle
+geschrieben und **noch nicht gegen die Tabelle des Standards geprüft**; dieselbe
+Quelle erzeugt `data/he_feedback_tones.json`. $N_g=1$ meldet jede Position und
+dient nur als Referenz.
+
+**Richtung.** Auf jedem Feedbackton $t$ ist
+$v_u[t]=h_u^H[t]/\lVert h_u[t]\rVert$. Die Givens-Zerlegung aus Abschnitt 5.12
+liefert $N_a=2(N_\mathrm{tx}-1)$ Winkel, quantisiert mit
+$(b_\phi,b_\psi)\in\{(7,5),(9,7)\}$; rekonstruiert wird $\hat v_u[t]$.
+
+**Betrag.** Mit $\bar P_u=\frac1{N_s}\sum_t\lVert h_u[t]\rVert^2$ meldet die
+Station das Delta-SNR
+
+\[
+  \hat\Delta_u[t]=\operatorname{clip}_{[-8,7]}
+  \operatorname{round}\Bigl(10\log_{10}\frac{\lVert h_u[t]\rVert^2}{\bar P_u}\Bigr)
+  \ \mathrm{dB},\qquad
+  \hat P_u[t]=c_u\bar P_u\,10^{\hat\Delta_u[t]/10},
+\]
+
+wobei $c_u$ den Mittelwert von $\hat P_u$ über die Feedbacktöne auf
+$\bar P_u$ setzt. Die mittlere SNR (8 Bit) nutzt der AP exakt; der
+Widebandverlust des Snapshots bleibt unverändert (vereinfachende Annahme,
+im Code als `shortcut` markiert). Ohne Quantisierung wird $\hat P_u[t]=\lVert h_u[t]\rVert^2$.
+
+**Schätzung.** $\hat h_u[t]=\sqrt{\hat P_u[t]}\,\hat v_u^H[t]$; jeder Ton $k$
+übernimmt den Wert des nächstgelegenen Feedbacktons (bei Gleichstand des
+niedrigeren). Ohne Quantisierung und mit $N_g=1$ gilt
+$\hat h_u[k]=h_u[k]$.
+
+**Verwendung.** Korrelationsgruppierung und ZF/RZF/MMSE verwenden
+$\hat H$; der gespeicherte Snapshot bleibt die wahre CSI-Zeit-CFR, und die
+PHY wertet die SINR auf dem Übertragungskanal zum Zeitpunkt $t_\mathrm{tx}$
+aus. Die `IDEAL_CSI`-Ratenwahl bewertet Precoder und SINR auf $\hat H$: Der AP
+sieht die verbleibende Inter-User-Interferenz nicht und kann die Rate
+überschätzen. Der SU-Fallback bildet MRT aus der Schätzung mit dem SU-Codebook
+gleicher Auflösung ($(7,5)\to(4,2)$, $(9,7)\to(6,4)$) und gleichem $N_g$.
+
+**Berichtsgröße** je Station mit einem Stream
+(`GetHeMuFeedbackReportBits`, für Unterphase 6.7):
+
+\[
+  N_\mathrm{bit}=N_s\bigl((N_\mathrm{tx}-1)(b_\phi+b_\psi)+4\bigr)+8,
+\]
+
+etwa 1048 Bit für 20 MHz, $N_g=16$, vier Sendeantennen und $(9,7)$.
+
+**Konfiguration.** `DlMuMimoRuntimeConfiguration::feedbackCodebook`
+(`MU_COARSE`, `MU_FINE`, `UNQUANTIZED`) und `feedbackNg` (4, 16; 1 als
+Referenz) gelten nur mit `QUANTIZED_CHANNEL`. Abgelehnt werden SU-Codebooks,
+andere $N_g$, ein fester Precoder und ($N_g$ 4/16) Kanalbreiten außer
+20/40/80 MHz. Der MU-Monolith wählt die Rückmeldung mit
+`muFeedback=perfect|coarse|fine` und `feedbackNg=4|16`; Läufe mit einer
+Station behalten ihre perfekte MRT. Sounding kostet noch keine Sendezeit
+(Unterphase 6.7).
+
 ## 6. High-Level-API
 
 ### 6.1 Typen, Besitz und Defaults
@@ -2754,10 +2840,10 @@ Datierte Läufe, Messwerte und Abnahmebelege stehen im
 | `sionna` | Datenvertrag, Cache, Standard-Snapshotprovider, SU-Adapter, MMSE und Precoding; DL-MMSE-Precoder gegen RZF, ZF und Matched-Filter; zwei APs mit unabhängigen MU-Zuständen und Kanälen auf einem Kanal; echte HE-SU- und HE-DL-MU-Empfänge über `MultiModelSpectrumChannel` einschließlich korreliertem Fehlerfall und Mithörer |
 | `dl-mu-mimo-ru` | DL-MU-Kern: RU-Gruppenleistung, relative Gewichte, Tonauswahl, Invarianz außerhalb der RU |
 | `he-dl-mu-spectrum-ru` | belegte RU-Töne, Präambelraster 312,5/78,125 kHz, Mithörer und fremder AP |
-| `dl-mu-mimo-runtime` | Laufzeit-CSI, feste und korrelationsbasierte Gruppen, ZF/RZF/MMSE, Negativfälle; Scheduler-TxVector mit LDPC bei 40/80/160 MHz, Ablehnung von BCC auf 484 Tönen, GI 1600/3200 ns mit `IDEAL_CSI`; TypeId, Attribute, Zähler und `Decision`-Trace des Schedulers; LDPC-Codierung nach `ResetTxVector()`; SU-Fallback-MRT mit gealterter CSI gleich $2\rho\cos^2(\pi f d)$ |
+| `dl-mu-mimo-runtime` | Laufzeit-CSI, feste und korrelationsbasierte Gruppen, ZF/RZF/MMSE, quantisierte MU-Rückmeldung, Negativfälle; Scheduler-TxVector mit LDPC bei 40/80/160 MHz, Ablehnung von BCC auf 484 Tönen, GI 1600/3200 ns mit `IDEAL_CSI`; TypeId, Attribute, Zähler und `Decision`-Trace des Schedulers; LDPC-Codierung nach `ResetTxVector()`; SU-Fallback-MRT mit gealterter CSI gleich $2\rho\cos^2(\pi f d)$ |
 | `ul-mu-mimo`, `he-ul-mu-mimo-phy-adapter` | UL-ZF/MMSE-Kern, HE-TB-/Triggeradapter, fehlende und nicht gleichzeitige Nutzer |
 | `he-effective-sinr-mapping` | BER-Formen, Inverse, AWGN-Parität von 22 MCS-/Codierungspaaren, SU/MU-Anwendung |
-| `sionna-mimo-csi-feedback` | Givens-Feedback, Quantisierung, CSI-Zeitachse |
+| `sionna-mimo-csi-feedback` | Givens-Feedback, Quantisierung, CSI-Zeitachse; HE-MU-Feedbacktöne, Berichtsgröße und bitgenaue Winkel gegen die NumPy-Referenz; Schätzung ohne Quantisierung gleich perfekter CSI, IUI fällt mit feinerem Codebook und dichterer Gruppierung, Delta-SNR-Rundung |
 | `sionna-ideal-rate` | ideale SU-Ratenwahl: Rang-1-Kanal wählt NSS 1, gut konditionierter Kanal bei hoher SNR vollen Rang, beide gleich dem Offline-Argmax; gesättigter Lauf auf fester 4×4-CFR mit konstanter Argmax-Rate und PER-Prüfung |
 | `sionna-example-*` | ExampleAsTest-Referenzen: SU-Minimal, SU-Precoding positiv und negativ, Helper-Negativfälle, MU-Vergleich |
 | Python | `tests.test_mimo_data_contract`, `tests.unit_tests`, `tests/test_imports.py`, Werkzeugtests unter `tools/` |
@@ -2896,8 +2982,10 @@ stehen im Protokoll, Abschnitt 7.20.
 
 - Eine Antenne und ein Stream je Station, Gruppen von 2 bis $N_\mathrm{tx}$
   Nutzern, Vollband-RU; kein OFDMA mit MU-MIMO.
-- Nur `PERFECT_CHANNEL` als MU-Rückmeldung; quantisierte MU-Rückmeldung und
-  rekonstruierte SU-Precoder werden abgelehnt.
+- MU-Rückmeldung `PERFECT_CHANNEL` oder `QUANTIZED_CHANNEL` (Abschnitt 5.25):
+  eine Empfangsantenne, $N_g$ 4/16 nur bei 20/40/80 MHz, mittlere SNR
+  unquantisiert, Feedbacktöne nicht gegen die IEEE-Tabelle geprüft.
+  Rekonstruierte SU-Precoder werden abgelehnt.
 - Kein Sounding-Overhead. Der Live-Sionna-Provider des MU-Performanzbeispiels
   liefert nur aktuelle CSI.
 - ZF und RZF arbeiten auf der einheitsnormierten CFR. Für ZF ist das

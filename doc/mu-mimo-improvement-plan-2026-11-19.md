@@ -254,6 +254,14 @@ tests, docs.
 
 ### 6.6 Quantized MU feedback
 
+**Status.** Implemented and documented on 2 December 2026 (protocol 7.27);
+build and tests pending. Decided with the user: per-tone 4-bit delta SNR is
+modelled and counted in the report size; the average SNR is counted but used
+exactly; the tone list is written from memory and documented as unchecked;
+the SU fallback uses the SU codebook of the same resolution. Found on the way:
+the Givens product order differed from IEEE 802.11 Eq. 19-79 for
+$N_\mathrm{tx}\geq3$ and was corrected.
+
 **Problem.** MU only supports perfect, unquantized channel feedback. In real
 802.11ax, quantization error of the compressed beamforming report causes the
 residual inter-user interference of ZF and caps the SINR at high MCS.

@@ -239,6 +239,31 @@ class DlMuMimoRuntimeSelectionTest : public TestCase
         NS_TEST_ASSERT_MSG_EQ(SamePrecoder(mmse.GetPrecoding(), expectedMmse),
                               true,
                               "runtime MMSE differs from the factory with the configured SNRs");
+
+        // Quantized feedback: precoder from the AP's estimate, retained snapshot stays true.
+        auto quantizedConfiguration = rzfConfiguration;
+        quantizedConfiguration.precoder = DlMuMimoRuntimePrecoder::ZERO_FORCING;
+        quantizedConfiguration.rzfAlpha = 0.0;
+        quantizedConfiguration.feedback = DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL;
+        quantizedConfiguration.feedbackCodebook = MimoFeedbackCodebook::MU_COARSE;
+        quantizedConfiguration.feedbackNg = 1;
+        DlMuMimoRuntime quantizedRuntime(quantizedConfiguration);
+        const auto quantized =
+            quantizedRuntime.SelectAndStore(42, MakeSnapshot(), MakeInfo(), Bindings(), NanoSeconds(0));
+        const auto expectedQuantized = DlMuMimoPrecodingMatrix::ZeroForcing(
+            DlMuMimoRuntime::ApplyFeedback(quantized.GetSnapshot(), MimoFeedbackCodebook::MU_COARSE, 1),
+            {{12, 0}, {3, 0}});
+        NS_TEST_ASSERT_MSG_EQ(SamePrecoder(quantized.GetPrecoding(), expectedQuantized),
+                              true,
+                              "runtime precoder is not ZF on the feedback estimate");
+        const bool trueSnapshot = quantized.GetSnapshot().users.front().channel.GetCoefficients() ==
+                                  MakeSnapshot().users.front().channel.GetCoefficients();
+        NS_TEST_ASSERT_MSG_EQ(trueSnapshot, true, "the retained snapshot is not the true channel");
+        NS_TEST_ASSERT_MSG_EQ(SamePrecoder(quantized.GetPrecoding(),
+                                           DlMuMimoPrecodingMatrix::ZeroForcing(
+                                               quantized.GetSnapshot(), {{12, 0}, {3, 0}})),
+                              false,
+                              "coarse feedback left the precoder unchanged");
     }
 };
 
@@ -277,9 +302,23 @@ class DlMuMimoRuntimeRejectionTest : public TestCase
                                                   NanoSeconds(100));
         auto invalid = config;
         invalid.feedback = DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL;
-        expectRejected(
-            [&]() { static_cast<void>(DlMuMimoRuntime(invalid)); },
-            "quantized MU feedback was accepted");
+        invalid.feedbackCodebook = MimoFeedbackCodebook::SU_FINE;
+        expectRejected([&]() { static_cast<void>(DlMuMimoRuntime(invalid)); },
+                       "an SU codebook was accepted for MU feedback");
+        invalid.feedbackCodebook = MimoFeedbackCodebook::MU_FINE;
+        invalid.feedbackNg = 2;
+        expectRejected([&]() { static_cast<void>(DlMuMimoRuntime(invalid)); },
+                       "feedback grouping Ng 2 was accepted");
+        invalid.feedbackNg = 16;
+        invalid.precoder = DlMuMimoRuntimePrecoder::FIXED;
+        expectRejected([&]() { static_cast<void>(DlMuMimoRuntime(invalid)); },
+                       "quantized feedback was accepted with a fixed precoder");
+        invalid.precoder = DlMuMimoRuntimePrecoder::ZERO_FORCING;
+        expectRejected([&]() {
+            DlMuMimoRuntime(invalid).SelectAndStore(42, MakeSnapshot(), MakeInfo(), Bindings(),
+                                                    NanoSeconds(100));
+        }, "Ng 16 was accepted on a CFR that is not an HE 20/40/80 MHz grid");
+        invalid = config;
         invalid.feedback = DlMuMimoFeedbackRepresentation::SU_PRECODER_RECONSTRUCTION;
         expectRejected(
             [&]() { static_cast<void>(DlMuMimoRuntime(invalid)); },

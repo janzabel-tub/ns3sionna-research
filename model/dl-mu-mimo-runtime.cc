@@ -151,7 +151,22 @@ ValidateConfiguration(const DlMuMimoRuntimeConfiguration& configuration)
     case DlMuMimoFeedbackRepresentation::PERFECT_CHANNEL:
         break;
     case DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL:
-        Reject("quantized MU channel feedback is not supported in Phase 4.5");
+        if (configuration.precoder == DlMuMimoRuntimePrecoder::FIXED)
+        {
+            Reject("quantized MU feedback needs a ZF, RZF or MMSE precoder");
+        }
+        if (configuration.feedbackCodebook != MimoFeedbackCodebook::UNQUANTIZED &&
+            configuration.feedbackCodebook != MimoFeedbackCodebook::MU_COARSE &&
+            configuration.feedbackCodebook != MimoFeedbackCodebook::MU_FINE)
+        {
+            Reject("quantized MU feedback needs feedbackCodebook MU_COARSE, MU_FINE or UNQUANTIZED");
+        }
+        if (configuration.feedbackNg != 1 && configuration.feedbackNg != 4 &&
+            configuration.feedbackNg != 16)
+        {
+            Reject("quantized MU feedback needs feedbackNg 4 or 16 (1 for reference runs)");
+        }
+        break;
     case DlMuMimoFeedbackRepresentation::SU_PRECODER_RECONSTRUCTION:
         Reject("an SU precoder reconstruction is not a complete MU channel estimate");
     default:
@@ -596,6 +611,19 @@ DlMuMimoRuntime::DlMuMimoRuntime(DlMuMimoRuntimeConfiguration configuration)
     ValidateConfiguration(m_configuration);
 }
 
+MultiUserChannelSnapshot
+DlMuMimoRuntime::ApplyFeedback(const MultiUserChannelSnapshot& snapshot,
+                               MimoFeedbackCodebook codebook,
+                               uint8_t ng)
+{
+    auto estimate = snapshot;
+    for (auto& user : estimate.users)
+    {
+        user.channel = EstimateFromCompressedFeedback(user.channel, codebook, ng);
+    }
+    return estimate;
+}
+
 DlMuMimoRuntimeSelection
 DlMuMimoRuntime::SelectAndStore(
     uint32_t apNodeId,
@@ -614,6 +642,17 @@ DlMuMimoRuntime::SelectAndStore(
 
     const auto schedulerUsers = GetSchedulerUsers(schedulerInfo, bindings);
     ValidateSnapshot(snapshot, apNodeId, schedulerUsers, expectedCsiTimestamp);
+    // The AP groups and precodes with what it knows: the feedback estimate.
+    std::optional<MultiUserChannelSnapshot> estimated;
+    if (m_configuration.feedback == DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL)
+    {
+        estimated = TranslateInvalidArgument([&]() {
+            return ApplyFeedback(snapshot,
+                                 m_configuration.feedbackCodebook,
+                                 m_configuration.feedbackNg);
+        });
+    }
+    const auto& csi = estimated ? *estimated : snapshot;
 
     std::vector<DlMuMimoRuntimeUser> selectedUsers;
     double groupingMetric = 0.0;
@@ -674,7 +713,7 @@ DlMuMimoRuntime::SelectAndStore(
                 continue;
             }
 
-            const auto candidateSnapshot = MakeSnapshotSubset(snapshot, candidateUsers);
+            const auto candidateSnapshot = MakeSnapshotSubset(csi, candidateUsers);
             try
             {
                 static_cast<void>(SelectPrecoder(candidateSnapshot, m_configuration));
@@ -706,10 +745,11 @@ DlMuMimoRuntime::SelectAndStore(
     }
 
     const auto selectedSnapshot = MakeSnapshotSubset(snapshot, selectedUsers);
-    auto precoding = SelectPrecoder(selectedSnapshot, m_configuration);
+    const auto selectedCsi = MakeSnapshotSubset(csi, selectedUsers);
+    auto precoding = SelectPrecoder(selectedCsi, m_configuration);
     if (m_configuration.groupingMode == DlMuMimoGroupingMode::FIXED)
     {
-        groupingMetric = CalculateCorrelationMetric(selectedSnapshot);
+        groupingMetric = CalculateCorrelationMetric(selectedCsi);
     }
 
     DlMuMimoRuntimeSelection selection(apNodeId,

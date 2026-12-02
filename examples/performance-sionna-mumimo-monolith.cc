@@ -72,6 +72,8 @@ struct Options
     std::string serverUrl{"tcp://localhost:5555"};
     std::string precoding{"zf"};
     std::string muGrouping{"adaptive"}, muRateControl{"ideal-csi"};
+    std::string muFeedback{"perfect"};
+    uint32_t feedbackNg{16};
     std::string reversePath{"reciprocal-he"};
     double rzfAlpha{std::numeric_limits<double>::quiet_NaN()};
     std::string transport{"tcp"};
@@ -877,6 +879,13 @@ RunSimulation(  const std::string environment,
                            : g_options.precoding == "mmse" ? DlMuMimoRuntimePrecoder::MMSE
                                                            : DlMuMimoRuntimePrecoder::REGULARIZED_ZERO_FORCING;
         if (g_options.precoding == "rzf") runtime.rzfAlpha = g_options.rzfAlpha;
+        if (g_options.muFeedback != "perfect")
+        {
+            runtime.feedback = DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL;
+            runtime.feedbackCodebook = g_options.muFeedback == "coarse" ? MimoFeedbackCodebook::MU_COARSE
+                                                                        : MimoFeedbackCodebook::MU_FINE;
+            runtime.feedbackNg = static_cast<uint8_t>(g_options.feedbackNg);
+        }
         // Default timing: ideal current CSI; no invented historical channels.
         mimo.dlMu = runtime;
     }
@@ -1314,6 +1323,7 @@ RunSimulation(  const std::string environment,
            << (numStas == 1 ? (siso ? "SISO baseline, one AP antenna" : "single-user MRT baseline") : g_options.muGrouping == "adaptive"
                ? "one per STA; actual eligible group of 2..N on full-band RU" : "one per STA; strict configured group on full-band RU")
            << "\nrzfAlpha=" << g_options.rzfAlpha
+           << "\nmuFeedback=" << g_options.muFeedback << "\nfeedbackNg=" << g_options.feedbackNg
            << "\ncsi=current query with configured propagation-cache coherence"
            << "\nsuCoding=" << (g_options.ldpc ? "LDPC" : "BCC")
            << "\nmuCoding=" << (g_options.ldpc ? "LDPC" : channel_width > 20
@@ -1466,6 +1476,9 @@ main(int argc, char* argv[])
     addString("precoding", "zf, rzf or mmse (SNR-aware); ideal current CSI, common total AP power", g_options.precoding);
     addString("muGrouping", "adaptive eligible groups or fixed configured group", g_options.muGrouping);
     addString("muRateControl", "ideal-csi MU rates or station-manager legacy rates", g_options.muRateControl);
+    addString("muFeedback", "perfect, or HE compressed feedback coarse (7,5) / fine (9,7); also the SU fallback's",
+              g_options.muFeedback);
+    cmd.AddValue("feedbackNg", "Feedback tone grouping 4 or 16 when muFeedback is coarse or fine", g_options.feedbackNg);
     cmd.AddValue("rzfAlpha", "Required positive regularization when precoding=rzf", g_options.rzfAlpha);
     cmd.AddValue("noiseFigureDb", "Matching PHY/MIMO noise figure", g_options.noiseFigureDb);
     cmd.AddValue("ldpc", "Advertise LDPC on AP and STAs for SU and MU; needed for HE-MCS 10/11 "
@@ -1503,6 +1516,13 @@ main(int argc, char* argv[])
                 "muRateControl must be ideal-csi or station-manager");
         Require(g_options.muGrouping != "adaptive" || g_options.muRateControl == "ideal-csi",
                 "adaptive grouping requires ideal-csi MU rates");
+        Require(g_options.muFeedback == "perfect" || g_options.muFeedback == "coarse" ||
+                    g_options.muFeedback == "fine",
+                "muFeedback must be perfect, coarse or fine");
+        Require(g_options.muFeedback == "perfect" ||
+                    ((g_options.feedbackNg == 4 || g_options.feedbackNg == 16) && maxStas >= 2 &&
+                     g_options.channelWidthMhz <= 80),
+                "muFeedback coarse/fine needs feedbackNg 4 or 16, sim_max_stas >= 2 and 20/40/80 MHz");
         Require(g_options.reversePath == "legacy24" || g_options.reversePath == "reciprocal-he",
                 "reversePath must be legacy24 or reciprocal-he");
         Require(g_options.channelWidthMhz == 20 || g_options.channelWidthMhz == 40 ||

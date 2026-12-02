@@ -261,6 +261,7 @@ Using singularity [here](./singularity/singularity_howto.md)
 Current limitations
 ========
 * HE SU/MU data reception defaults to parameter-free mean uncoded BER after the detector. Explicit EESM still requires caller-supplied betas; the existing calibrated 1x1 pilot selects EESM.
+* DL MU compressed feedback (`QUANTIZED_CHANNEL`, monolith `muFeedback=coarse|fine`): one RX antenna per station, HE MU codebooks (7,5)/(9,7), `feedbackNg` 4 or 16 only at 20/40/80 MHz; the average SNR is not quantized and the feedback tone list is not yet checked against the IEEE 802.11ax table. Sounding costs no airtime yet.
 * Automatic sounding, MAC feedback, trigger-scheduler installation, and synchronization impairments are not modeled.
   See [the MIMO model documentation](./ns3sionna_mimo_model.md) for the exact contracts.
 

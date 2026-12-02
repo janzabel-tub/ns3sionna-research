@@ -679,6 +679,13 @@ SionnaMimoHelper::InstallDownlink(
     {
         Reject("downlink installation requires at least two station bindings");
     }
+    if (m_configuration.dlMu->feedback == DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL &&
+        m_configuration.dlMu->feedbackNg != 1 &&
+        apPhy->GetChannelWidth() != 20 && apPhy->GetChannelWidth() != 40 &&
+        apPhy->GetChannelWidth() != 80)
+    {
+        Reject("quantized MU feedback with feedbackNg 4/16 supports 20, 40 and 80 MHz channels");
+    }
 
     uint32_t groupSize = m_configuration.dlMu->groupingMode == DlMuMimoGroupingMode::FIXED
                              ? m_configuration.dlMu->requestedUserIds.size()

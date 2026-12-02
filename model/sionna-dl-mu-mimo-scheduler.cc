@@ -577,7 +577,11 @@ bool
 SionnaDlMuMimoScheduler::ChooseIdealGroup(std::vector<Candidate>& candidates)
 {
     const auto now = Simulator::Now();
-    const auto snapshot = m_snapshotProvider(m_runtimeConfiguration.timing.ResolveCsiTimestamp(now));
+    const auto& cfg = m_runtimeConfiguration;
+    auto snapshot = m_snapshotProvider(cfg.timing.ResolveCsiTimestamp(now));
+    // Rates come from the AP's estimate, as the runtime's precoder does.
+    if (cfg.feedback == DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL)
+        snapshot = DlMuMimoRuntime::ApplyFeedback(snapshot, cfg.feedbackCodebook, cfg.feedbackNg);
     UpdateRateSnapshot(snapshot);
     const bool adaptive = m_scheduling == SionnaMimoDownlinkScheduling::MU_ADAPTIVE;
     if (!adaptive)
@@ -920,9 +924,21 @@ SionnaDlMuMimoScheduler::InstallAtTransmissionTime(WifiConstPsduMap psduMap, Wif
             {
                 Reject("the SU CSI or transmission snapshot has no destination user");
             }
+            auto csi = user->channel;
+            const auto& cfg = m_runtimeConfiguration;
+            if (cfg.feedback == DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL)
+            {
+                // SU feedback: the SU codebook of the same resolution, same grouping.
+                const auto su = cfg.feedbackCodebook == MimoFeedbackCodebook::MU_COARSE
+                                    ? MimoFeedbackCodebook::SU_COARSE
+                                : cfg.feedbackCodebook == MimoFeedbackCodebook::MU_FINE
+                                    ? MimoFeedbackCodebook::SU_FINE
+                                    : MimoFeedbackCodebook::UNQUANTIZED;
+                csi = EstimateFromCompressedFeedback(csi, su, cfg.feedbackNg);
+            }
             m_spectrumModel->SetDownlinkTransmissionSnapshot(snapshot);
             m_spectrumModel->SetPrecodingMatrix(
-                apNodeId, MimoPrecodingMatrix::MaximumRatioTransmission(user->channel));
+                apNodeId, MimoPrecodingMatrix::MaximumRatioTransmission(csi));
             return;
         }
         if (txVector.GetPreambleType() != WIFI_PREAMBLE_HE_MU || !m_runtime)

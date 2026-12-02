@@ -75,6 +75,10 @@ struct DlMuMimoRuntimeConfiguration
     DlMuMimoRuntimePrecoder precoder{DlMuMimoRuntimePrecoder::ZERO_FORCING};
     DlMuMimoFeedbackRepresentation feedback{
         DlMuMimoFeedbackRepresentation::PERFECT_CHANNEL};
+    /** QUANTIZED_CHANNEL only: MU_COARSE (7,5), MU_FINE (9,7) or UNQUANTIZED angles. */
+    MimoFeedbackCodebook feedbackCodebook{MimoFeedbackCodebook::MU_FINE};
+    /** QUANTIZED_CHANNEL only: tone grouping 4 or 16; 1 reports every tone (reference only). */
+    uint8_t feedbackNg{16};
     std::vector<uint32_t> requestedUserIds;
     uint32_t requestedGroupSize{0};
     double rzfAlpha{0.0};
@@ -134,16 +138,28 @@ class DlMuMimoRuntimeSelection
 /**
  * Runtime bridge between an ns-3 MultiUserScheduler decision and Phase-4.4 PHY state.
  *
- * Phase 4.5 supports HE downlink, perfect full-channel MU CSI, and exactly one
- * stream and receive antenna per user. EHT, uplink, compressed MU feedback,
- * and reconstructed SU precoders are rejected explicitly.
+ * Phase 4.5 supports HE downlink and exactly one stream and receive antenna per
+ * user, with perfect or (Phase 6.6) compressed MU feedback. EHT, uplink and
+ * reconstructed SU precoders are rejected explicitly.
  */
 class DlMuMimoRuntime
 {
   public:
     explicit DlMuMimoRuntime(DlMuMimoRuntimeConfiguration configuration = {});
 
-    /** Select, validate, and atomically retain state for one scheduler decision. */
+    /**
+     * The AP's estimate of every user's CFR from compressed feedback
+     * (EstimateFromCompressedFeedback); loss and identity fields are kept.
+     */
+    static MultiUserChannelSnapshot ApplyFeedback(const MultiUserChannelSnapshot& snapshot,
+                                                  MimoFeedbackCodebook codebook,
+                                                  uint8_t ng);
+
+    /**
+     * Select, validate, and atomically retain state for one scheduler decision.
+     * With QUANTIZED_CHANNEL, grouping and precoder use the feedback estimate;
+     * the retained snapshot stays the true CSI-time channel.
+     */
     DlMuMimoRuntimeSelection SelectAndStore(
         uint32_t apNodeId,
         const MultiUserChannelSnapshot& snapshot,

@@ -54,6 +54,10 @@ GetBitWidths(MimoFeedbackCodebook codebook)
         return {4, 2};
     case MimoFeedbackCodebook::SU_FINE:
         return {6, 4};
+    case MimoFeedbackCodebook::MU_COARSE:
+        return {7, 5};
+    case MimoFeedbackCodebook::MU_FINE:
+        return {9, 7};
     }
     Reject("unknown feedback codebook");
 }
@@ -153,7 +157,8 @@ MakeRotationProduct(uint32_t numTxAntennas,
         transpose(stage, row) = -sine;
         transpose(row, stage) = sine;
         transpose(row, row) = cosine;
-        rotations = transpose * rotations;
+        // 802.11 Eq. 19-79: G_{i+1,i}^T G_{i+2,i}^T ... G_{N,i}^T, left to right.
+        rotations = rotations * transpose;
     }
     return rotations;
 }
@@ -213,6 +218,153 @@ ValidateArrayIdentity(const MimoCsiArrayIdentity& array)
 }
 
 } // namespace
+
+std::vector<int>
+GetHeFeedbackTones(uint16_t channelWidthMhz, uint8_t ng)
+{
+    if (ng != 4 && ng != 16)
+    {
+        Reject("HE feedback grouping Ng must be 4 or 16");
+    }
+    // Negative half as (first, step, last) runs; the positive half mirrors it.
+    std::vector<std::tuple<int, int, int>> runs;
+    switch (channelWidthMhz)
+    {
+    case 20:
+        runs = {{-122, 1, -122}, {ng == 4 ? -120 : -116, ng, -4}, {-2, 1, -2}};
+        break;
+    case 40:
+        runs = {{-244, ng, -4}};
+        break;
+    case 80:
+        runs = {{-500, ng, -4}};
+        break;
+    default:
+        Reject("HE feedback tones are defined here for 20, 40 and 80 MHz only");
+    }
+    std::vector<int> tones;
+    for (const auto& [first, step, last] : runs)
+    {
+        for (int tone = first; tone <= last; tone += step)
+        {
+            tones.push_back(tone);
+        }
+    }
+    for (std::size_t i = tones.size(); i-- > 0;)
+    {
+        tones.push_back(-tones[i]);
+    }
+    return tones;
+}
+
+uint64_t
+GetHeMuFeedbackReportBits(uint16_t channelWidthMhz,
+                          uint8_t ng,
+                          uint32_t numTxAntennas,
+                          MimoFeedbackCodebook codebook)
+{
+    if (codebook != MimoFeedbackCodebook::MU_COARSE && codebook != MimoFeedbackCodebook::MU_FINE)
+    {
+        Reject("the HE MU report size needs an MU codebook");
+    }
+    if (numTxAntennas < 2 || numTxAntennas > 8)
+    {
+        Reject("HE MU feedback needs 2 to 8 TX antennas");
+    }
+    const auto [phiBits, psiBits] = GetBitWidths(codebook);
+    const uint64_t tones = GetHeFeedbackTones(channelWidthMhz, ng).size();
+    return tones * ((numTxAntennas - 1) * (phiBits + psiBits) + 4) + 8;
+}
+
+MimoChannelMatrix
+EstimateFromCompressedFeedback(const MimoChannelMatrix& channel,
+                               MimoFeedbackCodebook codebook,
+                               uint8_t ng)
+{
+    const uint32_t numSubcarriers = channel.GetNumSubcarriers();
+    const uint32_t numTx = channel.GetNumTxAntennas();
+    if (channel.GetNumRxAntennas() != 1 || numSubcarriers == 0)
+    {
+        Reject("compressed MU feedback is modelled for one RX antenna and a non-empty CFR");
+    }
+    std::vector<uint32_t> positions;
+    if (ng == 1)
+    {
+        positions.resize(numSubcarriers);
+        std::iota(positions.begin(), positions.end(), 0);
+    }
+    else
+    {
+        if (numSubcarriers % 256 != 0)
+        {
+            Reject("feedback grouping Ng 4/16 needs an HE grid of 256, 512 or 1024 tones");
+        }
+        for (const int tone : GetHeFeedbackTones(numSubcarriers / 256 * 20, ng))
+        {
+            positions.push_back(static_cast<uint32_t>(tone + static_cast<int>(numSubcarriers / 2)));
+        }
+    }
+
+    // Unit direction v = h^H/|h| and power |h|^2 on each feedback tone.
+    std::vector<std::complex<double>> directions;
+    std::vector<double> powers;
+    for (const uint32_t p : positions)
+    {
+        double power = 0.0;
+        for (uint32_t tx = 0; tx < numTx; ++tx)
+        {
+            power += std::norm(channel.Get(p, 0, tx));
+        }
+        if (!std::isfinite(power) || power <= 0.0)
+        {
+            Reject("a feedback tone has zero or non-finite channel power");
+        }
+        powers.push_back(power);
+        for (uint32_t tx = 0; tx < numTx; ++tx)
+        {
+            directions.push_back(std::conj(channel.Get(p, 0, tx)) / std::sqrt(power));
+        }
+    }
+    const auto rebuilt =
+        MimoCompressedBeamformingFeedback::Encode(
+            MimoPrecodingMatrix(positions.size(), numTx, 1, directions),
+            {MimoFeedbackStandard::HE, codebook})
+            .Reconstruct()
+            .GetPrecodingMatrix();
+
+    const double average = std::accumulate(powers.begin(), powers.end(), 0.0) / powers.size();
+    std::vector<double> reported;
+    for (const double power : powers)
+    {
+        const double deltaDb = 10.0 * std::log10(power / average);
+        reported.push_back(codebook == MimoFeedbackCodebook::UNQUANTIZED
+                               ? power
+                               : average * std::pow(10.0, std::clamp(std::round(deltaDb), -8.0, 7.0) / 10.0));
+    }
+    // shortcut: the 8-bit average SNR is counted but used exactly; quantize it
+    // (0.25 dB, -10..53.75 dB) when absolute SNR near those limits matters.
+    const double scale =
+        average / (std::accumulate(reported.begin(), reported.end(), 0.0) / reported.size());
+
+    MimoChannelMatrix estimate(numSubcarriers, 1, numTx);
+    std::size_t nearest = 0;
+    for (uint32_t sc = 0; sc < numSubcarriers; ++sc)
+    {
+        // Positions ascend: advance while the next feedback tone is strictly closer.
+        while (nearest + 1 < positions.size() &&
+               std::abs(static_cast<double>(positions[nearest + 1]) - sc) <
+                   std::abs(static_cast<double>(positions[nearest]) - sc))
+        {
+            ++nearest;
+        }
+        const double magnitude = std::sqrt(reported[nearest] * scale);
+        for (uint32_t tx = 0; tx < numTx; ++tx)
+        {
+            estimate.Set(sc, 0, tx, magnitude * std::conj(rebuilt.Get(nearest, tx, 0)));
+        }
+    }
+    return estimate;
+}
 
 MimoCompressedBeamformingFeedback::MimoCompressedBeamformingFeedback(
     uint32_t numSubcarriers,
@@ -314,21 +466,17 @@ MimoCompressedBeamformingFeedback::Encode(
             }
             remaining = phases.adjoint() * remaining;
 
-            double residual = 1.0;
+            // Rotate each lower row into row `stage`, top to bottom (Eq. 19-79 order).
+            double top = std::abs(remaining(stage, stage));
             std::vector<double> psiAngles;
             psiAngles.reserve(numTxAntennas - stage - 1);
             for (uint32_t row = stage + 1; row < numTxAntennas; ++row)
             {
-                const double ratio =
-                    residual > ANGLE_EXTRACTION_TOLERANCE
-                        ? std::clamp(std::abs(remaining(row, stage)) / residual, 0.0, 1.0)
-                        : 0.0;
-                const double psi = std::asin(ratio);
+                const double magnitude = std::abs(remaining(row, stage));
+                const double psi = std::atan2(magnitude, top);
                 psiAngles.push_back(psi);
                 psiIndices.push_back(QuantizePsi(psi, psiBits));
-                residual = std::sqrt(std::max(0.0,
-                                              residual * residual -
-                                                  std::norm(remaining(row, stage))));
+                top = std::hypot(top, magnitude);
             }
             const Eigen::MatrixXcd rotations =
                 MakeRotationProduct(numTxAntennas, stage, psiAngles);

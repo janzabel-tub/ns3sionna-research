@@ -28,14 +28,16 @@ enum class MimoFeedbackStandard
 };
 
 /**
- * Supported SU angle resolutions. The two finite codebooks use (phi, psi)
- * widths (4, 2) and (6, 4), respectively.
+ * Supported angle resolutions as (phi, psi) bit widths: SU (4, 2) and (6, 4),
+ * HE MU (7, 5) and (9, 7).
  */
 enum class MimoFeedbackCodebook
 {
     UNQUANTIZED,
     SU_COARSE,
-    SU_FINE
+    SU_FINE,
+    MU_COARSE,
+    MU_FINE
 };
 
 /** Configuration of the semantic HE/EHT SU compressed feedback matrix. */
@@ -165,6 +167,38 @@ class MimoFeedbackDiagnostics
     std::vector<double> m_chordalErrors;
     std::vector<double> m_rmsCoefficientErrors;
 };
+
+/**
+ * Tone indices (relative to DC) of HE compressed-beamforming feedback for a
+ * full-band 242/484/996-tone RU at 20/40/80 MHz and grouping Ng 4 or 16,
+ * ascending. Written from the IEEE 802.11ax pattern; not yet checked against
+ * the standard's table (see data/he_feedback_tones.json).
+ */
+std::vector<int> GetHeFeedbackTones(uint16_t channelWidthMhz, uint8_t ng);
+
+/**
+ * HE MU compressed-beamforming report size in bits for one single-stream
+ * station: Ns ((Ntx-1)(b_phi+b_psi) + 4) + 8, i.e. angles and the 4-bit
+ * per-tone delta SNR on Ns feedback tones plus the 8-bit average SNR.
+ */
+uint64_t GetHeMuFeedbackReportBits(uint16_t channelWidthMhz,
+                                   uint8_t ng,
+                                   uint32_t numTxAntennas,
+                                   MimoFeedbackCodebook codebook);
+
+/**
+ * The AP's estimate of a single-antenna station's CFR (Nsc x 1 x Ntx) from
+ * compressed feedback. Position p of the CFR is tone p - Nsc/2. On each
+ * feedback tone the direction h^H/|h| is Givens-quantized with the codebook
+ * and |h|^2 is the average times a delta SNR rounded to 1 dB in [-8, 7] dB;
+ * every tone takes the nearest feedback tone's value. Ng = 1 (non-standard
+ * reference) reports every position; Ng 4/16 need a 20/40/80 MHz grid. The
+ * mean power over the feedback tones is kept exact. UNQUANTIZED with Ng = 1
+ * returns the channel up to a phase per tone.
+ */
+MimoChannelMatrix EstimateFromCompressedFeedback(const MimoChannelMatrix& channel,
+                                                 MimoFeedbackCodebook codebook,
+                                                 uint8_t ng);
 
 /** Array and orientation fields that make one CSI state unambiguous. */
 struct MimoCsiArrayIdentity
