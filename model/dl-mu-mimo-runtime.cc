@@ -183,6 +183,19 @@ ValidateConfiguration(const DlMuMimoRuntimeConfiguration& configuration)
     {
         Reject("CSI update interval and feedback delay must be non-negative");
     }
+    if (configuration.soundingInterval < NanoSeconds(0) || configuration.soundingReportMcs > 11)
+    {
+        Reject("soundingInterval must be non-negative and soundingReportMcs at most 11");
+    }
+    if (configuration.soundingInterval.IsStrictlyPositive() &&
+        (!configuration.timing.updateInterval.IsZero() ||
+         !configuration.timing.feedbackDelay.IsZero() ||
+         (configuration.feedback == DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL &&
+          configuration.feedbackNg == 1)))
+    {
+        Reject("sounding replaces the CSI timing grid (updateInterval and feedbackDelay must be "
+               "zero) and needs feedbackNg 4 or 16");
+    }
 }
 
 std::vector<DlMuMimoRuntimeUser>

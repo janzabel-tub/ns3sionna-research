@@ -936,6 +936,10 @@ MimoCsiStateIdentity::operator<(const MimoCsiStateIdentity& other) const
 Time
 MimoCsiTimingConfiguration::ResolveCsiTimestamp(Time transmissionTime) const
 {
+    if (csiTimeSource)
+    {
+        return csiTimeSource(transmissionTime);
+    }
     if (transmissionTime < NanoSeconds(0))
     {
         Reject("transmission timestamp must be non-negative");

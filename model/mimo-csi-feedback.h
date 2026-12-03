@@ -14,6 +14,7 @@
 
 #include <complex>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -251,6 +252,9 @@ struct MimoCsiTimingConfiguration
     Time updateInterval{NanoSeconds(0)};
     /** Time from channel estimation until that estimate is available for TX. */
     Time feedbackDelay{NanoSeconds(0)};
+    /** Sounding (Phase 6.7): CSI timestamp available at a transmission time; replaces
+     *  the grid. SionnaDlMuMimoScheduler sets it when soundingInterval is positive. */
+    std::function<Time(Time)> csiTimeSource;
 
     /** Newest CSI timestamp whose feedback is available at transmissionTime. */
     Time ResolveCsiTimestamp(Time transmissionTime) const;

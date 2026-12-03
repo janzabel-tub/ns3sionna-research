@@ -11,6 +11,7 @@
 #include "ns3/mimo-channel-matrix.h"
 #include "ns3/mimo-csi-feedback.h"
 #include "ns3/mimo-precoding-matrix.h"
+#include "ns3/sionna-dl-mu-mimo-scheduler.h"
 #include "ns3/su-mimo-link-model.h"
 #include "ns3/test.h"
 #include "ns3/wifi-link-budget.h"
@@ -691,6 +692,48 @@ class HeMuFeedbackEstimateTest : public TestCase
     }
 };
 
+class HeSoundingDurationReferenceTest : public TestCase
+{
+  public:
+    HeSoundingDurationReferenceTest()
+        : TestCase("HE sounding airtime T_sound matches the independent Python reference")
+    {
+    }
+
+  private:
+    void DoRun() override
+    {
+        const auto cases = ReadReference("he_sounding_durations.json").fields().at("cases");
+        for (const auto& value : cases.list_value().values())
+        {
+            const auto& c = value.struct_value().fields();
+            const auto width = static_cast<uint16_t>(c.at("width").number_value());
+            const auto numTx = static_cast<uint8_t>(c.at("num_tx").number_value());
+            const Time actual = GetHeSoundingDuration(
+                width,
+                numTx,
+                static_cast<uint32_t>(c.at("users").number_value()),
+                GetHeMuFeedbackReportBits(width, 16, numTx, MimoFeedbackCodebook::MU_FINE),
+                3);
+            NS_TEST_ASSERT_MSG_EQ_TOL(actual.GetNanoSeconds() / 1e3,
+                                      c.at("t_sound_us").number_value(),
+                                      1.0,
+                                      "T_sound differs from the reference");
+        }
+        NS_TEST_ASSERT_MSG_EQ(cases.list_value().values_size(), 9, "reference cases missing");
+        bool rejected = false;
+        try
+        {
+            GetHeSoundingDuration(80, 8, 8, GetHeMuFeedbackReportBits(80, 4, 8, MimoFeedbackCodebook::MU_FINE), 0);
+        }
+        catch (const std::invalid_argument&)
+        {
+            rejected = true;
+        }
+        NS_TEST_ASSERT_MSG_EQ(rejected, true, "a report TB PPDU above 5.5 ms was accepted");
+    }
+};
+
 class MimoCsiFeedbackTestSuite : public TestSuite
 {
   public:
@@ -701,6 +744,7 @@ class MimoCsiFeedbackTestSuite : public TestSuite
         AddTestCase(new MimoCsiAgingTest, TestCase::QUICK);
         AddTestCase(new HeMuFeedbackReferenceTest, TestCase::QUICK);
         AddTestCase(new HeMuFeedbackEstimateTest, TestCase::QUICK);
+        AddTestCase(new HeSoundingDurationReferenceTest, TestCase::QUICK);
     }
 };
 

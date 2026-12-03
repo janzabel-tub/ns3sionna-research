@@ -1,0 +1,27 @@
+--- a/src/wifi/model/he/he-frame-exchange-manager.cc
++++ b/src/wifi/model/he/he-frame-exchange-manager.cc
+@@ -1895,6 +1895,24 @@
+         header.SetQosTid(++tid);
+     }
+ 
++    if (mpduList.empty() && trigger.IsBsrp())
++    {
++        // ns3sionna: without any uplink BlockAck agreement, still answer a BSRP
++        // Trigger Frame with one QoS Null (S-MPDU, No Ack), e.g. a sounding poll
++        header.SetQosTid(0);
++        header.SetQosAckPolicy(WifiMacHeader::NO_ACK);
++        mpdu = Create<WifiMpdu>(Create<Packet>(), header);
++        if (IsWithinSizeAndTimeLimits(txParams.GetSizeIfAddMpdu(mpdu),
++                                      hdr.GetAddr2(),
++                                      txParams,
++                                      ppduDuration))
++        {
++            txParams.AddMpdu(mpdu);
++            UpdateTxDuration(mpdu->GetHeader().GetAddr1(), txParams);
++            mpduList.push_back(mpdu);
++        }
++    }
++
+     if (mpduList.empty())
+     {
+         NS_LOG_DEBUG("Not enough time to send a QoS Null frame");

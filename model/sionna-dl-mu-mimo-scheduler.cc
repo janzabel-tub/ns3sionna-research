@@ -11,15 +11,18 @@
 #include "wifi-link-budget.h"
 
 #include "ns3/ap-wifi-mac.h"
+#include "ns3/ctrl-headers.h"
 #include "ns3/enum.h"
 #include "ns3/error-rate-model.h"
 #include "ns3/he-capabilities.h"
 #include "ns3/he-configuration.h"
 #include "ns3/he-frame-exchange-manager.h"
+#include "ns3/he-phy.h"
 #include "ns3/interference-helper.h"
 #include "ns3/log.h"
 #include "ns3/minstrel-ht-wifi-manager.h"
 #include "ns3/mpdu-aggregator.h"
+#include "ns3/ofdm-phy.h"
 #include "ns3/msdu-aggregator.h"
 #include "ns3/pointer.h"
 #include "ns3/qos-txop.h"
@@ -39,6 +42,7 @@
 #include "ns3/wifi-utils.h"
 
 #include <algorithm>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -59,6 +63,82 @@ Reject(const std::string& reason)
 {
     throw std::invalid_argument("SionnaMimoHelper: " + reason);
 }
+
+// Largest RU of which every sounded station gets one (equal shares).
+HeRu::RuType
+EqualRuType(uint16_t widthMhz, std::size_t users)
+{
+    for (const auto type : {HeRu::RU_996_TONE, HeRu::RU_484_TONE, HeRu::RU_242_TONE,
+                            HeRu::RU_106_TONE, HeRu::RU_52_TONE, HeRu::RU_26_TONE})
+    {
+        if (HeRu::GetBandwidth(type) <= widthMhz && HeRu::GetNRus(widthMhz, type) >= users)
+        {
+            return type;
+        }
+    }
+    Reject("sounding: too many stations for one HE TB PPDU at this channel width");
+}
+
+// HE TB TXVECTOR of the sounding reports: equal RUs, 2x HE-LTF with 1.6 us GI.
+WifiTxVector
+SoundingReportVector(uint16_t widthMhz, const std::vector<uint16_t>& aids, uint8_t mcs)
+{
+    WifiTxVector tx;
+    tx.SetPreambleType(WIFI_PREAMBLE_HE_TB);
+    tx.SetChannelWidth(widthMhz);
+    tx.SetGuardInterval(1600);
+    const auto type = EqualRuType(widthMhz, aids.size());
+    for (std::size_t i = 0; i < aids.size(); ++i)
+    {
+        tx.SetHeMuUserInfo(aids[i], {HeRu::RuSpec(type, i + 1, true), mcs, 1});
+    }
+    return tx;
+}
+
+} // namespace
+
+Time
+GetHeSoundingDuration(uint16_t channelWidthMhz,
+                      uint8_t numTx,
+                      uint32_t numUsers,
+                      uint64_t reportBitsPerUser,
+                      uint8_t reportMcs)
+{
+    if (numUsers == 0 || numTx == 0 || numTx > 8 || reportMcs > 11)
+    {
+        Reject("sounding needs 1-8 TX antennas, at least one station and a report MCS of 0-11");
+    }
+    const auto band = WIFI_PHY_BAND_5GHZ;
+    WifiTxVector nonHt;
+    nonHt.SetMode(OfdmPhy::GetOfdmRate6Mbps());
+    nonHt.SetPreambleType(WIFI_PREAMBLE_LONG);
+    nonHt.SetChannelWidth(20);
+    WifiTxVector ndp;
+    ndp.SetMode(HePhy::GetHeMcs0());
+    ndp.SetPreambleType(WIFI_PREAMBLE_HE_SU);
+    ndp.SetChannelWidth(channelWidthMhz);
+    ndp.SetGuardInterval(1600);
+    ndp.SetNss(numTx);
+    std::vector<uint16_t> aids(numUsers);
+    std::iota(aids.begin(), aids.end(), 1);
+    const auto report = SoundingReportVector(channelWidthMhz, aids, reportMcs);
+    const Time total =
+        WifiPhy::CalculateTxDuration(21 + 4 * numUsers, nonHt, band) +
+        WifiPhy::CalculatePhyPreambleAndHeaderDuration(ndp) +
+        WifiPhy::CalculateTxDuration(28 + 6 * numUsers, nonHt, band) +
+        WifiPhy::CalculateTxDuration(4 + 35 + (reportBitsPerUser + 7) / 8, report, band, 1) +
+        3 * MicroSeconds(16);
+    // The simulated TB PPDU lasts T_sound minus a SIFS and the (>= 24 us) Trigger Frame.
+    if (total - MicroSeconds(16 + 24) > HePhy::ConvertLSigLengthToHeTbPpduDuration(4095, report, band))
+    {
+        Reject("sounding: the report TB PPDU exceeds the HE TB maximum of about 5.5 ms; raise "
+               "soundingReportMcs or use fewer stations, AP antennas or a coarser feedbackNg");
+    }
+    return total;
+}
+
+namespace
+{
 
 MultiUserChannelSnapshot
 SubsetSnapshot(const MultiUserChannelSnapshot& snapshot, const std::set<uint32_t>& userIds)
@@ -180,7 +260,15 @@ SionnaDlMuMimoScheduler::GetTypeId()
                             "Scheduler decision with per-user eligibility; not a notification "
                             "of an actual transmission",
                             MakeTraceSourceAccessor(&SionnaDlMuMimoScheduler::m_decisionTrace),
-                            "ns3::SionnaDlMuMimoScheduler::DecisionTracedCallback");
+                            "ns3::SionnaDlMuMimoScheduler::DecisionTracedCallback")
+            .AddTraceSource("Sounding",
+                            "Start, on-air duration and station count of each sounding",
+                            MakeTraceSourceAccessor(&SionnaDlMuMimoScheduler::m_soundingTrace),
+                            "ns3::SionnaDlMuMimoScheduler::SoundingTracedCallback")
+            .AddTraceSource("MuCsi",
+                            "CSI timestamp used by each HE MU PPDU, at its transmission",
+                            MakeTraceSourceAccessor(&SionnaDlMuMimoScheduler::m_muCsiTrace),
+                            "ns3::SionnaDlMuMimoScheduler::MuCsiTracedCallback");
     return tid;
 }
 
@@ -276,6 +364,31 @@ SionnaDlMuMimoScheduler::Configure(Ptr<WifiNetDevice> apDevice,
     m_stationBindings = std::move(stationBindings);
     m_spectrumModel = spectrumModel;
     m_snapshotProvider = std::move(snapshotProvider);
+    if (runtimeConfiguration.soundingInterval.IsStrictlyPositive())
+    {
+        // Report size as in 6.6; perfect CSI is charged as the fine (9,7) report.
+        const auto codebook =
+            runtimeConfiguration.feedback == DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL &&
+                    runtimeConfiguration.feedbackCodebook == MimoFeedbackCodebook::MU_COARSE
+                ? MimoFeedbackCodebook::MU_COARSE
+                : MimoFeedbackCodebook::MU_FINE;
+        const auto phy = apDevice->GetPhy();
+        m_soundingDuration = GetHeSoundingDuration(
+            phy->GetChannelWidth(),
+            phy->GetNumberOfAntennas(),
+            m_stationBindings.size(),
+            GetHeMuFeedbackReportBits(phy->GetChannelWidth(),
+                                      runtimeConfiguration.feedbackNg,
+                                      phy->GetNumberOfAntennas(),
+                                      codebook),
+            runtimeConfiguration.soundingReportMcs);
+        // CSI is the snapshot of the last completed sounding (current CSI before the first).
+        runtimeConfiguration.timing.csiTimeSource = [this](Time t) { return SoundedCsiTime(t); };
+        m_liveProvider = std::move(m_snapshotProvider);
+        m_snapshotProvider = [this](Time t) {
+            return m_sounded && t == m_sounded->csiTimestamp ? *m_sounded : m_liveProvider(t);
+        };
+    }
     if (runtimeConfiguration.precoder == DlMuMimoRuntimePrecoder::MMSE)
     {
         // One SNR source for MMSE, rate selection and the PHY: this scheduler's link budget.
@@ -316,6 +429,16 @@ SionnaDlMuMimoScheduler::SelectTxFormat()
             m_decision.users.push_back(status);
         }
     }
+    if (m_soundingDuration.IsStrictlyPositive() && Simulator::Now() >= m_nextSounding &&
+        TrySounding())
+    {
+        if (IsObserved())
+        {
+            m_decision.outcome = "sounding";
+            NotifyDecision();
+        }
+        return UL_MU_TX;
+    }
     if (m_scheduling == SionnaMimoDownlinkScheduling::SU_ROUND_ROBIN)
     {
         if (IsObserved())
@@ -345,7 +468,113 @@ SionnaDlMuMimoScheduler::ComputeDlMuInfo()
 MultiUserScheduler::UlMuInfo
 SionnaDlMuMimoScheduler::ComputeUlMuInfo()
 {
-    return UlMuInfo{};
+    return std::move(m_pendingUlMu);
+}
+
+bool
+SionnaDlMuMimoScheduler::TrySounding()
+{
+    const auto& staList = m_apMac->GetStaList(m_linkId);
+    std::vector<uint16_t> aids;
+    for (const auto& binding : m_stationBindings)
+    {
+        const auto address = binding.stationDevice->GetMac()->GetAddress();
+        const auto sta = std::find_if(staList.begin(), staList.end(), [&](const auto& entry) {
+            return entry.second == address;
+        });
+        if (sta == staList.end())
+        {
+            return false; // sound once every station is associated
+        }
+        aids.push_back(sta->first);
+    }
+    if (m_allowedWidth != m_phy->GetChannelWidth())
+    {
+        return false;
+    }
+
+    // ns-3 has no NDPA/NDP: a BSRP Trigger Frame stands in for the BFRP and the
+    // solicited TB PPDU also covers NDPA, NDP and two SIFS, so the exchange lasts T_sound.
+    auto tbVector = SoundingReportVector(m_phy->GetChannelWidth(), aids,
+                                         m_runtimeConfiguration.soundingReportMcs);
+    CtrlTriggerHeader trigger(TriggerFrameType::BSRP_TRIGGER, tbVector);
+    const auto band = m_phy->GetPhyBand();
+    const Time sifs = m_phy->GetSifs();
+    WifiTxParameters params;
+    const auto prepare = [&]() -> Ptr<WifiMpdu> {
+        auto item = GetTriggerFrame(trigger, m_linkId);
+        params.Clear();
+        params.m_txVector =
+            GetWifiRemoteStationManager(m_linkId)->GetRtsTxVector(item->GetHeader().GetAddr1());
+        return GetHeFem(m_linkId)->TryAddMpdu(item, params, m_availableTime) ? item : nullptr;
+    };
+    // A continued TXOP may lack the time; retry at the next access. A whole TXOP must fit.
+    const auto doesNotFit = [this]() {
+        NS_ABORT_MSG_IF(m_initialFrame,
+                        "Sionna sounding: one sounding does not fit the TXOP; raise the TXOP "
+                        "limit or soundingReportMcs, or set soundingIntervalMs=0");
+        return false;
+    };
+    auto item = prepare();
+    if (!item)
+    {
+        return doesNotFit();
+    }
+    const Time triggerDuration = params.m_txDuration;
+    const auto tbTx = trigger.GetHeTbTxVector(aids.front());
+    const auto [length, tb] = HePhy::ConvertHeTbPpduDurationToLSigLength(
+        m_soundingDuration - triggerDuration - sifs, tbTx, band);
+    // The TB PPDU has whole symbols; pad the Trigger Frame (non-HT symbols) for the rest.
+    const Time rest = m_soundingDuration - triggerDuration - sifs - tb;
+    std::size_t padding = 0;
+    Time error = rest;
+    for (std::size_t size = 2; size <= 256; ++size)
+    {
+        const Time extra =
+            WifiPhy::CalculateTxDuration(item->GetSize() + size, params.m_txVector, band) -
+            triggerDuration;
+        if (Abs(extra - rest) < error)
+        {
+            padding = size;
+            error = Abs(extra - rest);
+        }
+    }
+    trigger.SetPaddingSize(padding);
+    trigger.SetUlLength(length);
+    item = prepare();
+    if (!item)
+    {
+        return doesNotFit();
+    }
+    const Time protection = params.m_protection->protectionTime.IsStrictlyPositive()
+                                ? params.m_protection->protectionTime
+                                : Time(0);
+    const Time onAir = protection + params.m_txDuration + sifs +
+                       HePhy::ConvertLSigLengthToHeTbPpduDuration(length, tbTx, band);
+    if (m_availableTime != Time::Min() && onAir > m_availableTime)
+    {
+        return doesNotFit();
+    }
+
+    const Time now = Simulator::Now();
+    m_pendingUlMu = UlMuInfo{trigger, item->GetHeader(), std::move(params)};
+    m_pendingSounding = m_liveProvider(now);
+    m_pendingSoundingEnd = now + onAir;
+    const int64_t interval = m_runtimeConfiguration.soundingInterval.GetTimeStep();
+    m_nextSounding = TimeStep((now.GetTimeStep() / interval + 1) * interval);
+    m_soundingTrace(now, onAir, static_cast<uint32_t>(aids.size()));
+    return true;
+}
+
+Time
+SionnaDlMuMimoScheduler::SoundedCsiTime(Time t)
+{
+    if (m_pendingSounding && t >= m_pendingSoundingEnd)
+    {
+        m_sounded = std::move(m_pendingSounding);
+        m_pendingSounding.reset();
+    }
+    return m_sounded ? m_sounded->csiTimestamp : t;
 }
 
 bool
@@ -971,6 +1200,7 @@ SionnaDlMuMimoScheduler::InstallAtTransmissionTime(WifiConstPsduMap psduMap, Wif
         const Time csiTime = m_runtimeConfiguration.timing.ResolveCsiTimestamp(now);
         const auto csiSnapshot = SubsetSnapshot(m_snapshotProvider(csiTime), userIds);
         const auto transmissionSnapshot = SubsetSnapshot(m_snapshotProvider(now), userIds);
+        m_muCsiTrace(csiSnapshot.csiTimestamp);
         if (m_scheduling == SionnaMimoDownlinkScheduling::MU_ADAPTIVE)
         {
             auto config = m_runtimeConfiguration;
@@ -1013,6 +1243,11 @@ SionnaDlMuMimoScheduler::DoDispose()
     m_spectrumModel = nullptr;
     m_stationBindings.clear();
     m_runtime.reset();
+    m_runtimeConfiguration = {};
+    m_snapshotProvider = nullptr;
+    m_liveProvider = nullptr;
+    m_sounded.reset();
+    m_pendingSounding.reset();
     MultiUserScheduler::DoDispose();
 }
 

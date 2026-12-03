@@ -105,6 +105,21 @@ double SionnaSearchMcs(std::vector<uint8_t>& mcs,
                        const std::function<double(const std::vector<uint8_t>&)>& score);
 
 /**
+ * Analytic airtime T_sound of one HE sounding sequence (model section 5.26):
+ * NDPA (21 + 4 U octets) and BFRP Trigger Frame (28 + 6 U octets) as non-HT
+ * 6 Mb/s frames, the NDP with the HE-LTFs of numTx streams, all U compressed
+ * beamforming reports in one HE TB PPDU with equal RUs at reportMcs (Action No
+ * Ack frame of 35 octets plus the report, as an S-MPDU), and three 16 us SIFS.
+ * Durations come from ns-3 (2x HE-LTF, 1.6 us GI, no packet extension). Rejects a
+ * report PPDU longer than the HE TB maximum (L-SIG Length 4095).
+ */
+Time GetHeSoundingDuration(uint16_t channelWidthMhz,
+                           uint8_t numTx,
+                           uint32_t numUsers,
+                           uint64_t reportBitsPerUser,
+                           uint8_t reportMcs);
+
+/**
  * HE downlink scheduler for Sionna MU-MIMO (model section 5.22). It selects
  * full-band DL MU-MIMO groups, their HE MU TxVector and, with IDEAL_CSI, the
  * per-user MCS from the channel abstraction, and installs precoder and
@@ -142,6 +157,10 @@ class SionnaDlMuMimoScheduler : public MultiUserScheduler
 
     /** Signature of the "Decision" trace source. */
     typedef void (*DecisionTracedCallback)(const SionnaMimoDownlinkDecision& decision);
+    /** Signature of the "Sounding" trace source: start, on-air duration, stations. */
+    typedef void (*SoundingTracedCallback)(Time start, Time duration, uint32_t stations);
+    /** Signature of the "MuCsi" trace source: CSI timestamp of an HE MU PPDU at its start. */
+    typedef void (*MuCsiTracedCallback)(Time csiTimestamp);
 
   private:
     struct Candidate
@@ -194,6 +213,10 @@ class SionnaDlMuMimoScheduler : public MultiUserScheduler
                          const std::map<uint16_t, uint32_t>& sizes = {});
     bool ChooseIdealGroup(std::vector<Candidate>& candidates);
     bool BuildDlMuInfo();
+    /** Prepare the sounding exchange (BSRP Trigger Frame and solicited TB PPDU of T_sound). */
+    bool TrySounding();
+    /** CSI timestamp at time t: the last completed sounding, or t before the first one. */
+    Time SoundedCsiTime(Time t);
     void InstallAtTransmissionTime(WifiConstPsduMap psduMap, WifiTxVector txVector, double);
 
     Ptr<WifiNetDevice> m_apDevice;
@@ -201,6 +224,15 @@ class SionnaDlMuMimoScheduler : public MultiUserScheduler
     std::vector<SionnaMimoStationBinding> m_stationBindings;
     Ptr<SionnaSpectrumPropagationLossModel> m_spectrumModel;
     SionnaMimoDownlinkSnapshotProvider m_snapshotProvider;
+    SionnaMimoDownlinkSnapshotProvider m_liveProvider; //!< sounding: CSI at the current time
+    Time m_soundingDuration{0};  //!< T_sound; zero when sounding is off
+    Time m_nextSounding{0};      //!< next sounding instant k T_s
+    std::optional<MultiUserChannelSnapshot> m_sounded;  //!< last completed sounding
+    std::optional<MultiUserChannelSnapshot> m_pendingSounding;
+    Time m_pendingSoundingEnd{0};
+    UlMuInfo m_pendingUlMu;
+    TracedCallback<Time, Time, uint32_t> m_soundingTrace;
+    TracedCallback<Time> m_muCsiTrace;
     std::optional<DlMuMimoRuntime> m_runtime;
     DlMuMimoRuntimeConfiguration m_runtimeConfiguration;
     SionnaMimoDownlinkScheduling m_scheduling{SionnaMimoDownlinkScheduling::MU};

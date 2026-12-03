@@ -2,6 +2,7 @@
 
 #include "ns3/boolean.h"
 #include "ns3/constant-position-mobility-model.h"
+#include "ns3/ctrl-headers.h"
 #include "ns3/dl-mu-mimo-runtime.h"
 #include "ns3/double.h"
 #include "ns3/enum.h"
@@ -1016,6 +1017,8 @@ class DlMuMimoSuFallbackAgedCsiTest : public TestCase
     static constexpr double kRotationHz = 25.0;
     static constexpr uint32_t kGrid = 768;
 
+  public: // fixture shared with DlMuMimoSoundingTest
+
     struct Observation
     {
         std::map<Mac48Address, uint32_t> nodeOf;
@@ -1071,6 +1074,7 @@ class DlMuMimoSuFallbackAgedCsiTest : public TestCase
         Simulator::Schedule(MicroSeconds(200), &SendBurst, ap, first, second);
     }
 
+  private:
     std::vector<double> Run(Time feedbackDelay)
     {
         RngSeedManager::SetSeed(1);
@@ -1190,6 +1194,188 @@ class DlMuMimoSuFallbackAgedCsiTest : public TestCase
     }
 };
 
+class DlMuMimoSoundingTest : public TestCase
+{
+  public:
+    DlMuMimoSoundingTest()
+        : TestCase("MU sounding takes T_sound/T_s of the airtime and MU PPDUs use its CSI")
+    {
+    }
+
+  private:
+    struct Observation
+    {
+        std::vector<std::pair<Time, Time>> exchanges; // BSRP TF start, end of solicited TB PPDU
+        std::vector<std::pair<Time, Time>> muCsi;     // HE MU PPDU start, its CSI timestamp
+
+        void OnApTx(WifiConstPsduMap psdus, WifiTxVector, double)
+        {
+            CtrlTriggerHeader trigger;
+            const auto psdu = psdus.begin()->second;
+            if (psdu->GetHeader(0).IsTrigger() && psdu->GetPayload(0)->PeekHeader(trigger) &&
+                trigger.IsBsrp())
+            {
+                exchanges.emplace_back(Simulator::Now(), Time(0));
+            }
+        }
+
+        void OnStaTx(WifiConstPsduMap, WifiTxVector tx, double)
+        {
+            if (tx.GetPreambleType() == WIFI_PREAMBLE_HE_TB && !exchanges.empty() &&
+                exchanges.back().second.IsZero())
+            {
+                exchanges.back().second =
+                    Simulator::Now() +
+                    HePhy::ConvertLSigLengthToHeTbPpduDuration(tx.GetLength(), tx, WIFI_PHY_BAND_5GHZ);
+            }
+        }
+
+        void OnMuCsi(Time csiTimestamp)
+        {
+            muCsi.emplace_back(Simulator::Now(), csiTimestamp);
+        }
+    };
+
+    void DoRun() override
+    {
+        const Time interval = MilliSeconds(10);
+        RngSeedManager::SetSeed(1);
+        RngSeedManager::SetRun(1);
+        NodeContainer nodes;
+        nodes.Create(3);
+        MobilityHelper mobility;
+        mobility.SetMobilityModel("ns3::ConstantPositionMobilityModel");
+        mobility.Install(nodes);
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+            nodes.Get(i)->GetObject<MobilityModel>()->SetPosition(Vector(i + 1.0, 0, 0));
+        }
+        const uint32_t apId = nodes.Get(0)->GetId();
+        const std::vector<uint32_t> staIds{nodes.Get(1)->GetId(), nodes.Get(2)->GetId()};
+        auto channel = CreateObject<MultiModelSpectrumChannel>();
+        auto loss = CreateObject<MatrixPropagationLossModel>();
+        loss->SetDefaultLoss(60);
+        channel->AddPropagationLossModel(loss);
+        channel->SetPropagationDelayModel(CreateObject<ConstantSpeedPropagationDelayModel>());
+        auto model = CreateObject<SionnaSpectrumPropagationLossModel>();
+        const auto initial = DlMuMimoSuFallbackAgedCsiTest::Snapshot(Seconds(0), apId, staIds);
+        model->SetFixedChannelMatrix(initial.users.front().channel, 60.0);
+        model->SetPrecodingMatrix(
+            MimoPrecodingMatrix::MaximumRatioTransmission(initial.users.front().channel));
+        channel->AddSpectrumPropagationLossModel(model);
+
+        SionnaMimoConfiguration configuration;
+        configuration.effectiveSinrModel = SionnaMimoEffectiveSinrModel::EESM;
+        configuration.mode = SionnaMimoMode::MU_MIMO;
+        configuration.txArray.numColumns = 2;
+        configuration.numTxAntennas = 2;
+        configuration.rxArray.numColumns = 1;
+        configuration.numRxAntennas = 1;
+        configuration.maxNss = 1;
+        configuration.receiverNoiseFigureDb = 7;
+        configuration.eesmBetaLinear.emplace(5, 2.0);
+        DlMuMimoRuntimeConfiguration runtime;
+        runtime.groupingMode = DlMuMimoGroupingMode::FIXED;
+        runtime.requestedUserIds = {1, 2};
+        runtime.precoder = DlMuMimoRuntimePrecoder::ZERO_FORCING;
+        runtime.soundingInterval = interval;
+        configuration.dlMu = runtime;
+
+        SionnaHelper sionna("", "inproc://dl-mu-mimo-sounding-test");
+        SpectrumWifiPhyHelper apPhy;
+        SpectrumWifiPhyHelper staPhy;
+        SionnaMimoHelper(configuration).ApplyForHeMcs(5, sionna, apPhy, staPhy, model);
+        for (auto* phy : {&apPhy, &staPhy})
+        {
+            phy->SetChannel(channel);
+            phy->SetErrorRateModel("ns3::TableBasedErrorRateModel");
+            phy->Set("ChannelSettings", StringValue("{36, 20, BAND_5GHZ, 0}"));
+            phy->Set("TxPowerStart", DoubleValue(0));
+            phy->Set("TxPowerEnd", DoubleValue(0));
+        }
+        WifiHelper wifi;
+        wifi.SetStandard(WIFI_STANDARD_80211ax);
+        wifi.SetRemoteStationManager("ns3::ConstantRateWifiManager", "DataMode",
+                                     StringValue("HeMcs5"), "ControlMode",
+                                     StringValue("OfdmRate24Mbps"));
+        WifiMacHelper mac;
+        const Ssid ssid("dl-mu-mimo-sounding-test");
+        mac.SetType("ns3::StaWifiMac", "Ssid", SsidValue(ssid), "ActiveProbing", BooleanValue(false));
+        NodeContainer stas(nodes.Get(1), nodes.Get(2));
+        auto staDevices = wifi.Install(staPhy, mac, stas);
+        mac.SetType("ns3::ApWifiMac", "Ssid", SsidValue(ssid));
+        auto apDevices = wifi.Install(apPhy, mac, nodes.Get(0));
+        auto apDevice = DynamicCast<WifiNetDevice>(apDevices.Get(0));
+        for (auto devices : {staDevices, apDevices})
+        {
+            for (uint32_t i = 0; i < devices.GetN(); ++i)
+            {
+                auto deviceMac = DynamicCast<WifiNetDevice>(devices.Get(i))->GetMac();
+                deviceMac->SetAttribute("BE_MaxAmsduSize", UintegerValue(0));
+                deviceMac->SetAttribute("BE_MaxAmpduSize", UintegerValue(0));
+                deviceMac->SetAttribute("BE_BlockAckThreshold", UintegerValue(1));
+            }
+        }
+
+        Observation observation;
+        const auto provider = [apId, staIds](Time t) {
+            return DlMuMimoSuFallbackAgedCsiTest::Snapshot(t, apId, staIds);
+        };
+        auto scheduler = SionnaMimoHelper(configuration)
+                             .InstallDownlink(apDevice,
+                                              {{1, DynamicCast<WifiNetDevice>(staDevices.Get(0))},
+                                               {2, DynamicCast<WifiNetDevice>(staDevices.Get(1))}},
+                                              model,
+                                              provider,
+                                              SionnaMimoDownlinkScheduling::MU);
+        scheduler->TraceConnectWithoutContext("MuCsi",
+                                              MakeCallback(&Observation::OnMuCsi, &observation));
+        apDevice->GetPhy()->TraceConnectWithoutContext(
+            "PhyTxPsduBegin", MakeCallback(&Observation::OnApTx, &observation));
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            DynamicCast<WifiNetDevice>(staDevices.Get(i))->GetPhy()->TraceConnectWithoutContext(
+                "PhyTxPsduBegin", MakeCallback(&Observation::OnStaTx, &observation));
+        }
+        Simulator::Schedule(Seconds(0.5), &DlMuMimoSuFallbackAgedCsiTest::SendBurst, apDevice,
+                            Mac48Address::ConvertFrom(staDevices.Get(0)->GetAddress()),
+                            Mac48Address::ConvertFrom(staDevices.Get(1)->GetAddress()));
+        Simulator::Stop(Seconds(1.0));
+        Simulator::Run();
+        Simulator::Destroy();
+
+        // Airtime: every exchange in [0.5 s, 1 s) adds up to T_sound / T_s of the time.
+        const Time tSound = GetHeSoundingDuration(
+            20, 2, 2, GetHeMuFeedbackReportBits(20, 16, 2, MimoFeedbackCodebook::MU_FINE), 3);
+        Time busy{0};
+        for (const auto& [start, end] : observation.exchanges)
+        {
+            NS_TEST_ASSERT_MSG_GT(end, start, "a sounding Trigger Frame got no TB PPDU");
+            if (start >= Seconds(0.5) && start < Seconds(1.0))
+            {
+                busy += end - start;
+            }
+        }
+        const double share = tSound.GetSeconds() / interval.GetSeconds();
+        NS_TEST_ASSERT_MSG_EQ_TOL(busy.GetSeconds() / 0.5, share, 0.01 * share,
+                                  "sounding airtime share (T_sound " << tSound.As(Time::US) << ")");
+        // CSI: each MU PPDU uses the start of the last sounding completed before it.
+        NS_TEST_ASSERT_MSG_GT(observation.muCsi.size(), 10, "too few HE MU PPDUs");
+        for (const auto& [tx, csi] : observation.muCsi)
+        {
+            Time expected = tx; // current CSI before the first sounding
+            for (const auto& [start, end] : observation.exchanges)
+            {
+                if (end <= tx)
+                {
+                    expected = start;
+                }
+            }
+            NS_TEST_ASSERT_MSG_EQ(csi, expected, "CSI of the MU PPDU at " << tx.As(Time::MS));
+        }
+    }
+};
+
 class DlMuMimoRuntimeTestSuite : public TestSuite
 {
   public:
@@ -1203,6 +1389,7 @@ class DlMuMimoRuntimeTestSuite : public TestSuite
         AddTestCase(new DlMuMimoSchedulerTxVectorTest, TestCase::QUICK);
         AddTestCase(new SionnaDlMuMimoSchedulerAttributeTest, TestCase::QUICK);
         AddTestCase(new DlMuMimoSuFallbackAgedCsiTest, TestCase::QUICK);
+        AddTestCase(new DlMuMimoSoundingTest, TestCase::QUICK);
     }
 };
 

@@ -89,6 +89,11 @@ struct DlMuMimoRuntimeConfiguration
     std::function<double(const MultiUserChannel&)> userReferenceSnr;
     double rankTolerance{MimoSvdPrecodingOptions::DEFAULT_RANK_TOLERANCE};
     MimoCsiTimingConfiguration timing;
+    /** Sounding interval T_s (Phase 6.7); zero keeps CSI at the timing grid. With T_s > 0,
+     *  SionnaDlMuMimoScheduler sounds every T_s and the CSI is the last completed sounding. */
+    Time soundingInterval{NanoSeconds(0)};
+    /** HE-MCS of the stations' compressed-beamforming reports in the sounding TB PPDU. */
+    uint8_t soundingReportMcs{3};
     /** Explicit joint precoder required when precoder is FIXED. */
     std::optional<DlMuMimoPrecodingMatrix> fixedPrecoding;
 };
