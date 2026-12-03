@@ -279,7 +279,8 @@ GetHeMuFeedbackReportBits(uint16_t channelWidthMhz,
 MimoChannelMatrix
 EstimateFromCompressedFeedback(const MimoChannelMatrix& channel,
                                MimoFeedbackCodebook codebook,
-                               uint8_t ng)
+                               uint8_t ng,
+                               uint16_t channelWidthMhz)
 {
     const uint32_t numSubcarriers = channel.GetNumSubcarriers();
     const uint32_t numTx = channel.GetNumTxAntennas();
@@ -295,11 +296,12 @@ EstimateFromCompressedFeedback(const MimoChannelMatrix& channel,
     }
     else
     {
-        if (numSubcarriers % 256 != 0)
+        const auto tones = GetHeFeedbackTones(channelWidthMhz, ng);
+        if (numSubcarriers % 2 != 0 || numSubcarriers < channelWidthMhz / 20u * 256u)
         {
-            Reject("feedback grouping Ng 4/16 needs an HE grid of 256, 512 or 1024 tones");
+            Reject("feedback grouping Ng 4/16 needs an even CFR grid covering the channel's HE FFT");
         }
-        for (const int tone : GetHeFeedbackTones(numSubcarriers / 256 * 20, ng))
+        for (const int tone : tones)
         {
             positions.push_back(static_cast<uint32_t>(tone + static_cast<int>(numSubcarriers / 2)));
         }

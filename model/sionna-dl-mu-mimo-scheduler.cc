@@ -283,6 +283,7 @@ SionnaDlMuMimoScheduler::Configure(Ptr<WifiNetDevice> apDevice,
             return ReferenceSnr(user, RuPowerW());
         };
     }
+    runtimeConfiguration.feedbackChannelWidthMhz = apDevice->GetPhy()->GetChannelWidth();
     m_runtimeConfiguration = runtimeConfiguration;
     m_runtime.emplace(std::move(runtimeConfiguration));
     m_scheduling = scheduling;
@@ -581,7 +582,10 @@ SionnaDlMuMimoScheduler::ChooseIdealGroup(std::vector<Candidate>& candidates)
     auto snapshot = m_snapshotProvider(cfg.timing.ResolveCsiTimestamp(now));
     // Rates come from the AP's estimate, as the runtime's precoder does.
     if (cfg.feedback == DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL)
-        snapshot = DlMuMimoRuntime::ApplyFeedback(snapshot, cfg.feedbackCodebook, cfg.feedbackNg);
+        snapshot = DlMuMimoRuntime::ApplyFeedback(snapshot,
+                                                  cfg.feedbackCodebook,
+                                                  cfg.feedbackNg,
+                                                  cfg.feedbackChannelWidthMhz);
     UpdateRateSnapshot(snapshot);
     const bool adaptive = m_scheduling == SionnaMimoDownlinkScheduling::MU_ADAPTIVE;
     if (!adaptive)
@@ -934,7 +938,8 @@ SionnaDlMuMimoScheduler::InstallAtTransmissionTime(WifiConstPsduMap psduMap, Wif
                                 : cfg.feedbackCodebook == MimoFeedbackCodebook::MU_FINE
                                     ? MimoFeedbackCodebook::SU_FINE
                                     : MimoFeedbackCodebook::UNQUANTIZED;
-                csi = EstimateFromCompressedFeedback(csi, su, cfg.feedbackNg);
+                csi = EstimateFromCompressedFeedback(csi, su, cfg.feedbackNg,
+                                                     cfg.feedbackChannelWidthMhz);
             }
             m_spectrumModel->SetDownlinkTransmissionSnapshot(snapshot);
             m_spectrumModel->SetPrecodingMatrix(

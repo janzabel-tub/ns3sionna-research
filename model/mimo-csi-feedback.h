@@ -192,13 +192,16 @@ uint64_t GetHeMuFeedbackReportBits(uint16_t channelWidthMhz,
  * feedback tone the direction h^H/|h| is Givens-quantized with the codebook
  * and |h|^2 is the average times a delta SNR rounded to 1 dB in [-8, 7] dB;
  * every tone takes the nearest feedback tone's value. Ng = 1 (non-standard
- * reference) reports every position; Ng 4/16 need a 20/40/80 MHz grid. The
- * mean power over the feedback tones is kept exact. UNQUANTIZED with Ng = 1
- * returns the channel up to a phase per tone.
+ * reference) reports every position; Ng 4/16 use the feedback tones of a
+ * 20/40/80 MHz channel centred in the grid, which must cover its FFT (e.g.
+ * Sionna's grid of three times the FFT size). The mean power over the feedback
+ * tones is kept exact. UNQUANTIZED with Ng = 1 returns the channel up to a
+ * phase per tone.
  */
 MimoChannelMatrix EstimateFromCompressedFeedback(const MimoChannelMatrix& channel,
                                                  MimoFeedbackCodebook codebook,
-                                                 uint8_t ng);
+                                                 uint8_t ng,
+                                                 uint16_t channelWidthMhz);
 
 /** Array and orientation fields that make one CSI state unambiguous. */
 struct MimoCsiArrayIdentity

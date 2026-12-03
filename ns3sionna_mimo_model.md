@@ -2285,7 +2285,10 @@ Mit `DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL` gruppiert und präcodier
 der AP nicht mit der wahren CSI-Zeit-CFR $h_u[k]\in\mathbb C^{1\times N_\mathrm{tx}}$,
 sondern mit seiner Schätzung $\hat h_u[k]$ aus der HE-MU-Rückmeldung jeder
 Station (`EstimateFromCompressedFeedback`, `DlMuMimoRuntime::ApplyFeedback`).
-Position $p$ der CFR ist Ton $p-N_\mathrm{sc}/2$.
+Position $p$ der CFR ist Ton $p-N_\mathrm{sc}/2$. Das Sionna-Gitter ist dreimal
+so breit wie die HE-FFT (768 Töne bei 20 MHz); die Feedbacktöne liegen in seiner
+Mitte. Ihre Kanalbreite (`feedbackChannelWidthMhz`) setzt der Scheduler aus der
+AP-PHY, sie wird nicht aus der Gittergröße geschlossen.
 
 **Feedbacktöne.** Für die Vollband-RU meldet die Station auf den Tönen
 $\mathcal T(B,N_g)$:

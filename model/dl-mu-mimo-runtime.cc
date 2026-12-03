@@ -614,12 +614,13 @@ DlMuMimoRuntime::DlMuMimoRuntime(DlMuMimoRuntimeConfiguration configuration)
 MultiUserChannelSnapshot
 DlMuMimoRuntime::ApplyFeedback(const MultiUserChannelSnapshot& snapshot,
                                MimoFeedbackCodebook codebook,
-                               uint8_t ng)
+                               uint8_t ng,
+                               uint16_t channelWidthMhz)
 {
     auto estimate = snapshot;
     for (auto& user : estimate.users)
     {
-        user.channel = EstimateFromCompressedFeedback(user.channel, codebook, ng);
+        user.channel = EstimateFromCompressedFeedback(user.channel, codebook, ng, channelWidthMhz);
     }
     return estimate;
 }
@@ -649,7 +650,8 @@ DlMuMimoRuntime::SelectAndStore(
         estimated = TranslateInvalidArgument([&]() {
             return ApplyFeedback(snapshot,
                                  m_configuration.feedbackCodebook,
-                                 m_configuration.feedbackNg);
+                                 m_configuration.feedbackNg,
+                                 m_configuration.feedbackChannelWidthMhz);
         });
     }
     const auto& csi = estimated ? *estimated : snapshot;

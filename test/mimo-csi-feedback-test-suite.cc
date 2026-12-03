@@ -560,7 +560,7 @@ class HeMuFeedbackEstimateTest : public TestCase
     // Mean IUI/desired power over data tones and users of ZF built from the estimate.
     static double MeanIui(const MultiUserChannelSnapshot& truth, MimoFeedbackCodebook codebook, uint8_t ng)
     {
-        const auto estimate = DlMuMimoRuntime::ApplyFeedback(truth, codebook, ng);
+        const auto estimate = DlMuMimoRuntime::ApplyFeedback(truth, codebook, ng, 20);
         std::vector<DlMuMimoStreamMapping> mappings;
         for (const auto& user : truth.users)
         {
@@ -603,7 +603,7 @@ class HeMuFeedbackEstimateTest : public TestCase
         std::vector<DlMuMimoStreamMapping> mappings{{1, 0}, {2, 0}, {3, 0}};
         const auto perfect = DlMuMimoPrecodingMatrix::ZeroForcing(truth, mappings);
         const auto reference = DlMuMimoPrecodingMatrix::ZeroForcing(
-            DlMuMimoRuntime::ApplyFeedback(truth, MimoFeedbackCodebook::UNQUANTIZED, 1), mappings);
+            DlMuMimoRuntime::ApplyFeedback(truth, MimoFeedbackCodebook::UNQUANTIZED, 1, 20), mappings);
         const std::vector<DlMuMimoUserSnr> snrs{{1, 100.0}, {2, 100.0}, {3, 100.0}};
         const auto a = DlMuMimoLinkModel::Calculate(truth, perfect, snrs);
         const auto b = DlMuMimoLinkModel::Calculate(truth, reference, snrs);
@@ -655,7 +655,7 @@ class HeMuFeedbackEstimateTest : public TestCase
             ramp.Set(sc, 0, 0, std::sqrt(powers[sc] / 2.0));
             ramp.Set(sc, 0, 1, std::sqrt(powers[sc] / 2.0));
         }
-        const auto rebuilt = EstimateFromCompressedFeedback(ramp, MimoFeedbackCodebook::MU_FINE, 1);
+        const auto rebuilt = EstimateFromCompressedFeedback(ramp, MimoFeedbackCodebook::MU_FINE, 1, 20);
         const auto power = [&](uint32_t sc) {
             return std::norm(rebuilt.Get(sc, 0, 0)) + std::norm(rebuilt.Get(sc, 0, 1));
         };
@@ -663,6 +663,31 @@ class HeMuFeedbackEstimateTest : public TestCase
                                   "delta SNR is not rounded to 1 dB and clamped to [-8, 7] dB");
         NS_TEST_ASSERT_MSG_EQ_TOL((power(0) * 3 + power(3)) / 4.0, 103.0 / 4.0, 1e-9,
                                   "the estimate changed the average power");
+
+        // Sionna's grid is three FFTs wide: the 20 MHz feedback tones sit in its centre.
+        const auto narrow = MakeSelectiveSnapshot(random, 1, 4).users.front().channel;
+        MimoChannelMatrix wide(768, 1, 4);
+        for (uint32_t sc = 0; sc < 768; ++sc)
+        {
+            for (uint32_t tx = 0; tx < 4; ++tx)
+            {
+                wide.Set(sc, 0, tx, sc >= 256 && sc < 512 ? narrow.Get(sc - 256, 0, tx)
+                                                          : std::complex<double>(1.0, -1.0));
+            }
+        }
+        const auto narrowEstimate =
+            EstimateFromCompressedFeedback(narrow, MimoFeedbackCodebook::MU_FINE, 16, 20);
+        const auto wideEstimate =
+            EstimateFromCompressedFeedback(wide, MimoFeedbackCodebook::MU_FINE, 16, 20);
+        bool centred = true;
+        for (uint32_t sc = 0; sc < 256; ++sc)
+        {
+            for (uint32_t tx = 0; tx < 4; ++tx)
+            {
+                centred = centred && wideEstimate.Get(sc + 256, 0, tx) == narrowEstimate.Get(sc, 0, tx);
+            }
+        }
+        NS_TEST_ASSERT_MSG_EQ(centred, true, "20 MHz feedback is not centred in a 768-tone grid");
     }
 };
 

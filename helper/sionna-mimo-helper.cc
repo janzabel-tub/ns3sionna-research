@@ -1086,7 +1086,13 @@ SionnaMimoHelper::Validate(const SionnaMimoConfiguration& configuration)
         {
             Reject("MU-MIMO requires at least one explicit EESM beta");
         }
-        DlMuMimoRuntime runtime(*configuration.dlMu);
+        auto runtimeCheck = *configuration.dlMu;
+        if (runtimeCheck.precoder == DlMuMimoRuntimePrecoder::MMSE && !runtimeCheck.userReferenceSnr)
+        {
+            // The scheduler attaches MMSE's per-user SNR (its link budget) at install.
+            runtimeCheck.userReferenceSnr = [](const MultiUserChannel&) { return 1.0; };
+        }
+        DlMuMimoRuntime runtime(runtimeCheck);
         static_cast<void>(runtime);
         const uint32_t groupSize =
             configuration.dlMu->groupingMode == DlMuMimoGroupingMode::FIXED

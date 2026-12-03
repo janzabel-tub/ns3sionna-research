@@ -251,7 +251,7 @@ class DlMuMimoRuntimeSelectionTest : public TestCase
         const auto quantized =
             quantizedRuntime.SelectAndStore(42, MakeSnapshot(), MakeInfo(), Bindings(), NanoSeconds(0));
         const auto expectedQuantized = DlMuMimoPrecodingMatrix::ZeroForcing(
-            DlMuMimoRuntime::ApplyFeedback(quantized.GetSnapshot(), MimoFeedbackCodebook::MU_COARSE, 1),
+            DlMuMimoRuntime::ApplyFeedback(quantized.GetSnapshot(), MimoFeedbackCodebook::MU_COARSE, 1, 20),
             {{12, 0}, {3, 0}});
         NS_TEST_ASSERT_MSG_EQ(SamePrecoder(quantized.GetPrecoding(), expectedQuantized),
                               true,
@@ -314,10 +314,11 @@ class DlMuMimoRuntimeRejectionTest : public TestCase
         expectRejected([&]() { static_cast<void>(DlMuMimoRuntime(invalid)); },
                        "quantized feedback was accepted with a fixed precoder");
         invalid.precoder = DlMuMimoRuntimePrecoder::ZERO_FORCING;
+        invalid.feedbackChannelWidthMhz = 20;
         expectRejected([&]() {
             DlMuMimoRuntime(invalid).SelectAndStore(42, MakeSnapshot(), MakeInfo(), Bindings(),
                                                     NanoSeconds(100));
-        }, "Ng 16 was accepted on a CFR that is not an HE 20/40/80 MHz grid");
+        }, "Ng 16 was accepted on a CFR smaller than the 20 MHz HE FFT");
         invalid = config;
         invalid.feedback = DlMuMimoFeedbackRepresentation::SU_PRECODER_RECONSTRUCTION;
         expectRejected(
@@ -327,6 +328,24 @@ class DlMuMimoRuntimeRejectionTest : public TestCase
         mmse.precoder = DlMuMimoRuntimePrecoder::MMSE;
         expectRejected([&]() { static_cast<void>(DlMuMimoRuntime(mmse)); },
                        "MMSE was accepted without a per-user SNR source");
+        // The helper validates before the scheduler attaches the SNR source.
+        SionnaMimoConfiguration helperMmse;
+        helperMmse.mode = SionnaMimoMode::MU_MIMO;
+        helperMmse.txArray.numColumns = 2;
+        helperMmse.numTxAntennas = 2;
+        helperMmse.numRxAntennas = 1;
+        helperMmse.maxNss = 1;
+        helperMmse.dlMu = mmse;
+        bool helperAccepts = true;
+        try
+        {
+            SionnaMimoHelper::Validate(helperMmse);
+        }
+        catch (const std::invalid_argument&)
+        {
+            helperAccepts = false;
+        }
+        NS_TEST_ASSERT_MSG_EQ(helperAccepts, true, "the helper rejected MMSE without an SNR source");
         mmse.userReferenceSnr = [](const MultiUserChannel&) { return 1.0; };
         mmse.rzfAlpha = 0.5;
         expectRejected([&]() { static_cast<void>(DlMuMimoRuntime(mmse)); },

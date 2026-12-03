@@ -79,6 +79,9 @@ struct DlMuMimoRuntimeConfiguration
     MimoFeedbackCodebook feedbackCodebook{MimoFeedbackCodebook::MU_FINE};
     /** QUANTIZED_CHANNEL only: tone grouping 4 or 16; 1 reports every tone (reference only). */
     uint8_t feedbackNg{16};
+    /** QUANTIZED_CHANNEL with Ng 4/16: channel width that places the feedback tones;
+     *  SionnaDlMuMimoScheduler sets it from the AP PHY. */
+    uint16_t feedbackChannelWidthMhz{0};
     std::vector<uint32_t> requestedUserIds;
     uint32_t requestedGroupSize{0};
     double rzfAlpha{0.0};
@@ -153,7 +156,8 @@ class DlMuMimoRuntime
      */
     static MultiUserChannelSnapshot ApplyFeedback(const MultiUserChannelSnapshot& snapshot,
                                                   MimoFeedbackCodebook codebook,
-                                                  uint8_t ng);
+                                                  uint8_t ng,
+                                                  uint16_t channelWidthMhz);
 
     /**
      * Select, validate, and atomically retain state for one scheduler decision.
