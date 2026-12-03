@@ -908,7 +908,7 @@ RunSimulation(  const std::string environment,
             runtime.feedbackCodebook = g_options.muFeedback == "coarse" ? MimoFeedbackCodebook::MU_COARSE
                                                                         : MimoFeedbackCodebook::MU_FINE;
         }
-        if (g_options.soundingIntervalMs > 0) // the report size of a sounding
+        if (g_options.muFeedback != "perfect" || g_options.soundingIntervalMs > 0) // also the sounding report size
             runtime.feedbackNg = static_cast<uint8_t>(g_options.feedbackNg);
         runtime.soundingInterval = NanoSeconds(static_cast<uint64_t>(std::llround(g_options.soundingIntervalMs * 1e6)));
         runtime.soundingReportMcs = static_cast<uint8_t>(g_options.soundingReportMcs);
