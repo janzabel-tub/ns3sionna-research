@@ -2340,3 +2340,70 @@ belastbar; die Werte sind nur untereinander vergleichbar):
 - Die Spalten `FirstBin*` in `mu_rx_results.csv` liegen bei 768 Tönen im
   Schutzband (Ton $-384$). Mit quantisierter Rückmeldung zeigen sie den dort
   gehaltenen Randwert (IUI etwa $-5$ dB), nicht die IUI im Kanal.
+
+### 7.30 Teilphase 6.7: Sounding-Sendezeit und CSI-Alter
+
+Stand 3. Dezember 2026, ai1, Commits `e5d9f8b`, `77fbc5c`, `e8ef00c` und
+`72741c4` (README). Modell: Abschnitt 5.26.
+
+**Umsetzung.** ns-3.40 kann die Sequenz ohne Kernänderung nicht abbilden: Eine
+Station ohne Uplink-BA-Vereinbarung beantwortet keinen BSRP-Trigger, der
+Trigger belegt das Medium dann nicht. Entschieden mit dem Nutzer: Kernpatch
+`ns-3.40-bsrp-qos-null.patch` (ein QoS-Null, TID 0, No Ack). Der Scheduler
+sendet einen aufgefüllten BSRP-Trigger und eine gestreckte HE-TB-PPDU, die
+zusammen $T_\mathrm{sound}$ belegen. Zwei Fehler fielen beim Testen auf: Der
+Patch setzte No Ack zunächst nur im MAC-Header, `SendPsdu` liest die Politik aber
+aus dem `WifiAcknowledgment`-Objekt (`NS_ASSERT` im ersten Testlauf; behoben in
+`e8ef00c`). Im Monolithen ging `feedbackNg` für grobe/feine Rückmeldung ohne
+Sounding verloren (vor jedem Lauf behoben in `77fbc5c`).
+
+**Tests (ai1).**
+
+- `sionna-mimo-csi-feedback`: $T_\mathrm{sound}$ stimmt für 2/4/8 Stationen
+  bei 20/40/80 MHz mit der unabhängigen Python-Referenz überein (Toleranz 1 µs,
+  gemessen exakt); ein Bericht über 5,5 ms wird abgelehnt.
+- `dl-mu-mimo-runtime`, neuer Fall mit festem Kanal (zwei Stationen, zwei
+  Antennen, 20 MHz, $T_s=10$ ms, 0,5 s gesättigter Verkehr): Die an der PHY
+  gemessene Belegung vom BSRP-Trigger bis zum Ende der TB-PPDU liegt innerhalb
+  1 % von $T_\mathrm{sound}/T_s$; jede HE-MU-PPDU nutzt die CSI vom Beginn des
+  letzten abgeschlossenen Soundings.
+- `sionna-example-mumimo` (Sounding aus): Referenzlog unverändert (113 s).
+- ns-3-Kern mit Patch: `wifi-mac-ofdma`, `wifi-mlo`, `wifi-emlsr` bestehen.
+
+**Live-Lauf.** Aufbau wie 7.29 (Apartment, AP $(-1;0{,}5;1{,}5)$ mit vier
+Antennen, Nutzer 1 in Zone 0, Nutzer 2 in Zone 2, 20 dBm, 20 MHz, ideale Raten,
+ZF, perfekte Rückmeldung, gesättigtes UDP), aber beide Stationen bewegen sich
+mit 1 m/s (gleicher Seed in allen Läufen). Gestartet aus einer Kopie von
+`watchdog-mimo.sh` unter `/tmp` mit Zeitlimit 10 min je Lauf. Ein Lauf über
+10 s überschritt das Limit zweimal: Die geteilte GPU (anderer Nutzer 99 %)
+brauchte etwa 3 s je Raytracing-Aufruf, bei etwa 70 Aufrufen je simulierter
+Sekunde. Deshalb 2 s Simulationszeit mit Verkehr ab 0,5 s und `RT_FAST=true`
+(Tiefe 3); die Läufe dauerten 266 bis 392 s. Werte nur untereinander
+vergleichbar.
+
+| $T_s$ | Goodput Nutzer 1/2/Summe (Mb/s) | MU-PPDUs | Median-SINR 1/2 (dB) | 10-%-SINR 1/2 (dB) | mittlere PER | CSI-Alter mittel/max (ms) | Soundings | Belegung |
+|---|---|---|---|---|---|---|---|---|
+| aus | 103,2/107,4/210,6 | 313 | 53,4/35,5 | 45,1/30,2 | 0,008 | 0/0 | – | – |
+| 10 ms | 71,8/76,6/148,4 | 253 | 51,8/35,0 | 10,2/13,7 | 0,144 | 3,1/9,2 | 129 | 3,50 % |
+| 50 ms | 35,6/40,8/76,4 | 250 | 15,3/19,4 | 3,5/1,1 | 0,571 | 21,1/47,7 | 29 | 0,79 % |
+| 200 ms | 8,6/14,2/22,8 | 240 | 8,4/7,4 | – | 0,892 | 95,8/198,2 | 8 | 0,22 % |
+
+Soundings und Belegung zählen im Verkehrsfenster 0,5 bis 2 s.
+
+- Jedes Sounding belegt 407,0 µs, 1,8 µs weniger als das analytische
+  $T_\mathrm{sound}=408{,}8$ µs (Rundung der Trigger-Auffüllung).
+- Bei 10 ms fallen 129 statt 150 Soundings an: Hatte der Scheduler über einen
+  Zeitpunkt hinaus keinen Kanalzugriff (lange MU-PPDUs, BAR nach Verlusten),
+  fallen verpasste Zeitpunkte wie vorgesehen zusammen. Die Belegung entspricht
+  $129\cdot407\ \mu\mathrm{s}/1{,}5\ \mathrm s$.
+- Die Sendezeit kostet höchstens 3,5 %, das veraltete CSI dagegen 30 % (10 ms),
+  64 % (50 ms) und 89 % (200 ms) des Goodputs. Die `IDEAL_CSI`-Ratenwahl
+  bewertet den gesounderten Snapshot und sieht die wachsende
+  Inter-User-Interferenz nicht.
+- Bei 10 ms bleibt der Median der SINR fast gleich, das untere Zehntel fällt
+  aber auf 10 bis 14 dB. Der Propagation-Cache hält den Kanal für seine
+  Kohärenzzeit (hier 20 bis 36 ms) fest, der wahre Kanal ändert sich also in
+  Stufen. Nur PPDUs mit einer Stufe zwischen Sounding und Sendung sehen
+  veraltete CSI; das erklärt die PER von etwa 0,14 bei kaum verändertem Median.
+  Das CSI-Alter wirkt damit in diesen Läufen gröber als in einem stetig
+  veränderlichen Kanal.

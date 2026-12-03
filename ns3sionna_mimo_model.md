@@ -2218,7 +2218,7 @@ tatsächlich gesendete PPDUs.
 
 ### 5.23 Integrationspatches für ns-3.40
 
-`CMakeLists.txt` des Moduls prüft beim Konfigurieren fünf Patches gegen den
+`CMakeLists.txt` des Moduls prüft beim Konfigurieren sechs Patches gegen den
 ns-3-Baum und wendet fehlende vorwärts an. Sie halten die Kernänderungen klein:
 
 | Patch | Änderung | Zweck |
@@ -2228,6 +2228,7 @@ ns-3-Baum und wendet fehlende vorwärts an. Sie halten die Kernänderungen klein
 | `ns-3.40-external-mu-rate.patch` | `MinstrelHtWifiManager::SetExternalDataRate` | extern gewählte MU-Raten aus dem SU-Lernen ausschließen |
 | `ns-3.40-minstrel-he-mcs-list.patch` | Minstrel-Initialisierung verwendet die lokale HE-MCS-Liste | STA-MCS-Grenze 9 ohne Zugriff auf zwölf vorausgesetzte Einträge |
 | `ns-3.40-he-sig-coding.patch` | `HePpdu` führt ein Codierungsfeld im HE-SU- und HE-MU-SIG-Header und setzt LDPC beim Rekonstruieren des TxVectors | ohne Patch verwirft `WifiPhy::Send` mit `ResetTxVector()` die Codierung; jeder HE-Empfänger dekodiert dann BCC, auch bei LDPC-Sendung |
+| `ns-3.40-bsrp-qos-null.patch` | eine Station ohne Uplink-BA-Vereinbarung beantwortet einen BSRP-Trigger mit einem QoS-Null (TID 0, No Ack); sonst unverändert | Sounding-Sendezeit (Abschnitt 5.26): ohne Patch antwortet sie nicht, und der Trigger belegt das Medium nicht |
 
 ### 5.24 Ideale SU-Ratenwahl
 
@@ -2355,8 +2356,68 @@ Referenz) gelten nur mit `QUANTIZED_CHANNEL`. Abgelehnt werden SU-Codebooks,
 andere $N_g$, ein fester Precoder und ($N_g$ 4/16) Kanalbreiten außer
 20/40/80 MHz. Der MU-Monolith wählt die Rückmeldung mit
 `muFeedback=perfect|coarse|fine` und `feedbackNg=4|16`; Läufe mit einer
-Station behalten ihre perfekte MRT. Sounding kostet noch keine Sendezeit
-(Unterphase 6.7).
+Station behalten ihre perfekte MRT. Die Sendezeit des Soundings und das
+CSI-Alter beschreibt Abschnitt 5.26.
+
+### 5.26 Sounding-Sendezeit und CSI-Alter (Unterphase 6.7)
+
+Mit `DlMuMimoRuntimeConfiguration::soundingInterval` $T_s>0$ sondiert der
+`SionnaDlMuMimoScheduler` alle gebundenen MU-Stationen zu den Zeitpunkten
+$kT_s$ ab $t=0$, jeweils beim ersten Kanalzugriff danach. Verpasste Zeitpunkte
+fallen zu einem Sounding zusammen. $T_s=0$ (Default) ändert nichts.
+
+**Dauer.** `GetHeSoundingDuration` setzt eine Sequenz für $U$ Stationen und
+$N_\mathrm{tx}$ AP-Antennen aus ns-3-Dauern zusammen:
+
+\[
+  T_\mathrm{sound}=T_\mathrm{NDPA}+T_\mathrm{NDP}+T_\mathrm{BFRP}+T_\mathrm{report}+3\,\mathrm{SIFS}.
+\]
+
+| Teil | Modell |
+|---|---|
+| NDPA | Non-HT 6 Mbit/s, $21+4U$ Oktette |
+| NDP | HE-SU-Präambel mit HE-LTFs für $N_\mathrm{tx}$ Streams (2x HE-LTF, 1,6 µs GI), ohne Daten |
+| BFRP-Trigger | Non-HT 6 Mbit/s, $28+6U$ Oktette |
+| Berichte | eine HE-TB-PPDU, gleiche RUs (größter RU-Typ mit mindestens $U$ RUs), `soundingReportMcs` (Default 3), je Station S-MPDU mit Action-No-Ack-Rahmen (35 Oktette) und $\lceil N_\mathrm{bit}/8\rceil$ Oktetten (Abschnitt 5.25) |
+
+Mit perfekter Rückmeldung zählt der Bericht wie $(9,7)$ mit `feedbackNg`.
+Packet Extension wird nicht modelliert. Beispiel: 20 MHz, zwei Stationen, vier
+Antennen, $N_g=16$, MCS 3: $T_\mathrm{sound}=408{,}8$ µs. Ein unabhängiges
+Python-Skript (`tools/generate_sounding_reference.py`) prüft neun Fälle.
+
+**Abbildung in ns-3.40.** ns-3.40 kennt weder NDPA noch NDP. Der Scheduler
+sendet deshalb als `UL_MU_TX` einen BSRP-Trigger an alle Stationen, die mit
+einer HE-TB-PPDU antworten. Die UL-Länge streckt die TB-PPDU über NDPA, NDP und
+zwei SIFS; das Padding des Triggers gleicht die Symbolrundung der TB-PPDU aus.
+Trigger, SIFS und TB-PPDU belegen so $T_\mathrm{sound}$ auf etwa 2 µs genau. Eine
+Station ohne Uplink-BA-Vereinbarung antwortet in ns-3.40 nicht auf BSRP; der
+Kernpatch `ns-3.40-bsrp-qos-null.patch` (Abschnitt 5.23) lässt sie ein QoS-Null
+senden. Sondiert wird erst, wenn alle gebundenen Stationen assoziiert sind und
+die volle Kanalbreite frei ist.
+
+**CSI.** Bei Sequenzbeginn $t_s$ (Kanalzugriff) speichert der Scheduler den
+Snapshot des Providers. Ab dem Sequenzende verwenden MU-PPDUs und der
+SU-Fallback (MRT) diese CSI; vor dem ersten Sounding gilt die aktuelle CSI.
+Das CSI-Alter einer PPDU ist $t_\mathrm{tx}-t_s\geq0$. Abkürzung: Die Messung
+zählt zum Sequenzbeginn statt zum NDP, der real etwa 100 µs später liegt.
+`MimoCsiTimingConfiguration::csiTimeSource` ersetzt dazu das feste Raster;
+`updateInterval` und `feedbackDelay` müssen 0 sein.
+
+**Fehler.** Überschreitet die gestreckte TB-PPDU die HE-TB-Höchstdauer
+(L-SIG-Länge 4095, etwa 5,5 ms), lehnt die Konfiguration ab und nennt
+`soundingReportMcs`. Passt eine Sequenz nicht in eine ganze TXOP, bricht die
+Simulation beim Versuch mit einem Hinweis auf das TXOP-Limit ab; in einer
+fortgesetzten TXOP versucht der Scheduler es beim nächsten Zugriff erneut.
+
+**Traces und Monolith.** Trace-Quellen `Sounding` (Beginn, Dauer, Stationen)
+und `MuCsi` (CSI-Zeitstempel je HE-MU-PPDU). Der MU-Monolith hat
+`soundingIntervalMs` (0 = aus), `soundingReportMcs` (3) und `soundingTrace`.
+Nur `soundingTrace` schreibt `sounding_results.csv` und hängt `CsiAge_us` an
+`mu_rx_results.csv` an; es schaltet `mimoTrace` ein. Läufe mit einer Station
+lehnen Sounding ab.
+
+Nicht modelliert: Sounding eines Teils der Gruppe, eine Bericht-MCS je Station,
+Fehler im NDP oder Bericht, verlorene Berichte.
 
 ## 6. High-Level-API
 
@@ -2839,7 +2900,7 @@ Verdrahtung (konstantes Spectrummodell vor dem Adapter) empfing die PHY in allen
 
 Datierte Läufe, Messwerte und Abnahmebelege stehen im
 [Entwicklungs- und Validierungsprotokoll](doc/mimo-entwicklung-und-validierung.md)
-(Abschnitte 7.1–7.29). Hier steht der dauerhaft gültige Prüfumfang.
+(Abschnitte 7.1–7.30). Hier steht der dauerhaft gültige Prüfumfang.
 
 | Suite oder Prüfung | Inhalt |
 | --- | --- |

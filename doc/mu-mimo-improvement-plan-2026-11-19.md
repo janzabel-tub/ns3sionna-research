@@ -73,7 +73,7 @@ These follow the workspace `README.md`:
 | 6.4 | Same rate-selection class for SU and MU (done 27 Nov 2026) | M | 6.3 |
 | 6.5 | Per-transmitter adapter state, consistent CSI for the SU fallback (done 27 Nov 2026) | M | 6.3 |
 | 6.6 | Quantized MU feedback (done 2 Dec 2026) | L | 6.5 |
-| 6.7 | Sounding airtime and sounding-driven CSI age | L | 6.6 |
+| 6.7 | Sounding airtime and sounding-driven CSI age (done 3 Dec 2026) | L | 6.6 |
 | 6.8 | SNR-aware MMSE precoder (done 2 Dec 2026) | S | 6.3 |
 | 6.9 | Multi-antenna stations and several streams per station | L | 6.8 |
 | 6.10 | Several APs | M | 6.9 |
@@ -302,6 +302,21 @@ residual inter-user interference of ZF and caps the SINR at high MCS.
 scheduler, new tool and reference data, tests, docs.
 
 ### 6.7 Sounding airtime and sounding-driven CSI age
+
+**Status.** Done on 3 December 2026; protocol 7.30, model section 5.26.
+ns-3.40 cannot occupy the medium natively: a station without uplink BA
+agreement ignores a BSRP Trigger Frame. Decided with the user: a small core
+patch (`ns-3.40-bsrp-qos-null.patch`, one QoS Null with No Ack). The scheduler
+sends a padded BSRP TF and a stretched HE TB PPDU that together last
+$T_\mathrm{sound}$; NDPA and NDP airtime is folded into the TB PPDU. CSI is the
+snapshot at the sequence start, used from its end; current CSI before the first
+sounding. All MU stations are sounded every time, one report MCS (default 3)
+with equal RUs; perfect feedback is charged as the fine (9,7) report. Not done:
+per-station report MCS, sounding part of the group. The saturated-UDP share
+check runs in a fixed-channel unit test (2 stations, 20 MHz, $T_s=10$ ms).
+Live run (apartment, 1 m/s, 2 s because of the 10-minute limit on the shared
+GPU): sounding takes at most 3.5 % of the airtime, but stale CSI cuts goodput by
+30 %, 64 % and 89 % at $T_s=10$, 50 and 200 ms.
 
 **Problem.** Sounding costs no airtime, and the live Sionna provider only
 supports CSI at the transmission time, so CSI aging never occurs in
