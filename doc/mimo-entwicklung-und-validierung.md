@@ -2284,3 +2284,59 @@ Zustand D auf eine Seite des vorkompilierten Headers
 `cmake-cache/CMakeFiles/stdlib_pch_exec.dir/cmake_pch.hxx.gch` im NFS-Home.
 Eine inhaltsgleiche Kopie (neuer Inode, gleiche Änderungszeit) und
 `CCACHE_DISABLE=1` beheben das, ohne einen Neubau auszulösen.
+
+### 7.29 Live-Vergleich mit Raytracing (6.6 und 6.8)
+
+Stand 3. Dezember 2026, ai1, Stand `e7114dd`. Auf Wunsch des Nutzers lief der
+Vergleich auf der weiterhin geteilten GPU (ein anderer Nutzer belegte 99 % und
+72 GB; der Sionna-Server brauchte 4,6 GB, etwa 80 s je Lauf). Aufbau:
+Apartment, AP $(-1;0{,}5;1{,}5)$ mit vier Antennen, Nutzer 1 in Zone 0
+$(-2;1{,}5;1{,}6)$ (LoS, 1,4 m), Nutzer 2 in Zone 2 $(-4{,}5;1{,}3;1{,}6)$
+(NLoS, 3,6 m), 20 dBm, 20 MHz, ideale Raten, gesättigtes UDP, 10 s. Gestartet
+aus einer Kopie von `watchdog-mimo.sh` mit Einzelwerten unter `/tmp`; das
+Skript im Repository blieb unverändert.
+
+**Zwei Fehler, behoben in `e7114dd`.** (1) Die quantisierte Rückmeldung schloss
+die Kanalbreite aus der Gittergröße. Das Sionna-Gitter ist aber dreimal so breit
+wie die HE-FFT (768 Töne bei 20 MHz), also brach jeder Lauf mit $N_g$ 4/16 ab.
+Die Breite ist jetzt explizit (`feedbackChannelWidthMhz`, vom Scheduler aus der
+AP-PHY gesetzt), die Feedbacktöne liegen in der Gittermitte. (2) Der Helper
+prüfte eine MMSE-Laufzeit, bevor der Scheduler ihre SNR-Quelle setzt, und lehnte
+`precoding=mmse` ab. Neue Tests: Ein 768-Ton-Gitter liefert in seiner Mitte
+genau die Schätzung des 256-Ton-Gitters; der Helper nimmt MMSE ohne SNR-Quelle
+an. `sionna-mimo-csi-feedback` und `dl-mu-mimo-runtime` bestehen, die
+IUI-Werte aus 7.27 sind unverändert.
+
+Ergebnisse (absolute SNR sind wegen der offenen Backend-Abweichung nicht
+belastbar; die Werte sind nur untereinander vergleichbar):
+
+| Lauf | Goodput Nutzer 1/2/Summe (Mb/s) | MU-PPDUs | Median-SINR Nutzer 1/2 (dB) | mittlere PER |
+|---|---|---|---|---|
+| perfekt, ZF | 123,1/124,4/247,5 | 2240 | 56,8/44,9 | 0 |
+| $(7,5)$, $N_g=16$ | 17,4/18,0/35,3 | 1787 | 30,8/33,3 | 0,52 |
+| $(7,5)$, $N_g=4$ | 17,8/18,4/36,2 | 1778 | 32,1/33,7 | 0,50 |
+| $(9,7)$, $N_g=16$ | 123,0/124,4/247,3 | 2240 | 37,5/38,3 | 0,004 |
+| $(9,7)$, $N_g=4$ | 123,1/124,4/247,5 | 2240 | 41,5/40,8 | 0 |
+| perfekt, MMSE | 123,1/124,4/247,5 | 2240 | 48,5/48,5 | 0 |
+
+- Perfekt, fein und MMSE erreichen dieselbe Rate: Beide Nutzer senden durchweg
+  mit MCS 11, der höchsten Stufe bei 20 MHz und einem Stream. Die
+  SINR-Unterschiede zeigen sich hier nicht im Durchsatz.
+- Die Rückmeldung kostet 12 bis 26 dB SINR. Die Reihenfolge stimmt mit 7.27
+  überein (fein mit $N_g=4$ am besten, grob am schlechtesten), aber auf diesem
+  kurzen Innenraumkanal ist die Winkelauflösung wichtiger als $N_g$.
+- Grobe Rückmeldung bricht den Goodput um 86 % ein. Ein Wiederholungslauf mit
+  `--muDiagnostics=true` (gleiche MAC-Ergebnisse) zeigt die gewählten MCS:
+  Nutzer 2 erhält in allen 1787 MU-PPDUs MCS 11, verliert sie aber bei
+  wahren 33 dB alle. Nutzer 1 erhält meist MCS 3 bis 6 (1191-mal MCS 3) obwohl
+  31 bis 34 dB anliegen; nur seine 67 PPDUs mit MCS 10/11 gehen verloren
+  (PER 0,037). Die `IDEAL_CSI`-Ratenwahl bewertet die Schätzung $\hat H$ und
+  liegt mit grober Rückmeldung in beide Richtungen daneben. Warum sie Nutzer 1
+  unterschätzt, ist nicht untersucht; dass seine MCS in der statischen Szene
+  wechselt, passt zu den kleinen Schwankungen des GPU-Raytracings, die den
+  groben Quantisierer über Entscheidungsgrenzen schieben.
+- MMSE gleicht die SINR beider Nutzer an (48,5/48,5 dB statt 56,8/44,9 dB mit
+  ZF), wie in 7.26.
+- Die Spalten `FirstBin*` in `mu_rx_results.csv` liegen bei 768 Tönen im
+  Schutzband (Ton $-384$). Mit quantisierter Rückmeldung zeigen sie den dort
+  gehaltenen Randwert (IUI etwa $-5$ dB), nicht die IUI im Kanal.

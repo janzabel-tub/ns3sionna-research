@@ -255,7 +255,10 @@ tests, docs.
 ### 6.6 Quantized MU feedback
 
 **Status.** Done on 2 December 2026; protocol 7.27 and 7.28. The live
-ray-tracing comparison is still open (ai1's GPU was busy). Decided with the user: per-tone 4-bit delta SNR is
+ray-tracing comparison ran on 3 December (protocol 7.29). It found two bugs, fixed
+in `e7114dd`: the feedback width had been inferred from Sionna's 3x grid, and the
+helper rejected MMSE. Coarse feedback cuts goodput by 86 %, because the
+`IDEAL_CSI` rate choice on the estimate misses in both directions. Decided with the user: per-tone 4-bit delta SNR is
 modelled and counted in the report size; the average SNR is counted but used
 exactly; the tone list is written from memory and documented as unchecked;
 the SU fallback uses the SU codebook of the same resolution. Found on the way:

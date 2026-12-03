@@ -2334,8 +2334,11 @@ $\hat H$; der gespeicherte Snapshot bleibt die wahre CSI-Zeit-CFR, und die
 PHY wertet die SINR auf dem Übertragungskanal zum Zeitpunkt $t_\mathrm{tx}$
 aus. Die `IDEAL_CSI`-Ratenwahl bewertet Precoder und SINR auf $\hat H$: Der AP
 sieht die verbleibende Inter-User-Interferenz nicht und kann die Rate
-überschätzen. Der SU-Fallback bildet MRT aus der Schätzung mit dem SU-Codebook
-gleicher Auflösung ($(7,5)\to(4,2)$, $(9,7)\to(6,4)$) und gleichem $N_g$.
+überschätzen, mit grober Rückmeldung auch unterschätzen (Live-Lauf,
+Protokoll 7.29: $-86$ % Goodput). Der SU-Fallback bildet MRT aus der Schätzung
+mit dem SU-Codebook gleicher Auflösung ($(7,5)\to(4,2)$, $(9,7)\to(6,4)$) und
+gleichem $N_g$. Die Diagnosespalten `FirstBin*` liegen im Sionna-Gitter im
+Schutzband und zeigen dort mit quantisierter Rückmeldung nicht die IUI im Kanal.
 
 **Berichtsgröße** je Station mit einem Stream
 (`GetHeMuFeedbackReportBits`, für Unterphase 6.7):
@@ -2836,7 +2839,7 @@ Verdrahtung (konstantes Spectrummodell vor dem Adapter) empfing die PHY in allen
 
 Datierte Läufe, Messwerte und Abnahmebelege stehen im
 [Entwicklungs- und Validierungsprotokoll](doc/mimo-entwicklung-und-validierung.md)
-(Abschnitte 7.1–7.28). Hier steht der dauerhaft gültige Prüfumfang.
+(Abschnitte 7.1–7.29). Hier steht der dauerhaft gültige Prüfumfang.
 
 | Suite oder Prüfung | Inhalt |
 | --- | --- |
