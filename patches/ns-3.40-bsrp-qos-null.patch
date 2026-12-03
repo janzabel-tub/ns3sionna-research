@@ -9,7 +9,7 @@
 +        // ns3sionna: without any uplink BlockAck agreement, still answer a BSRP
 +        // Trigger Frame with one QoS Null (S-MPDU, No Ack), e.g. a sounding poll
 +        header.SetQosTid(0);
-+        header.SetQosAckPolicy(WifiMacHeader::NO_ACK);
++        txParams.m_acknowledgment->SetQosAckPolicy(hdr.GetAddr2(), 0, WifiMacHeader::NO_ACK);
 +        mpdu = Create<WifiMpdu>(Create<Packet>(), header);
 +        if (IsWithinSizeAndTimeLimits(txParams.GetSizeIfAddMpdu(mpdu),
 +                                      hdr.GetAddr2(),

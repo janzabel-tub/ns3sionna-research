@@ -1198,7 +1198,7 @@ class DlMuMimoSoundingTest : public TestCase
 {
   public:
     DlMuMimoSoundingTest()
-        : TestCase("MU sounding takes T_sound/T_s of the airtime and MU PPDUs use its CSI")
+        : TestCase("MU sounding takes T_sound per T_s of the airtime and MU PPDUs use its CSI")
     {
     }
 
