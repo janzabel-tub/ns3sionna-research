@@ -44,8 +44,8 @@ These follow the workspace `README.md`:
 - Every subphase keeps the existing suites green: `sionna`, `dl-mu-mimo-ru`,
   `he-dl-mu-spectrum-ru`, `dl-mu-mimo-runtime`, `ul-mu-mimo`,
   `he-ul-mu-mimo-phy-adapter`, `he-effective-sinr-mapping`,
-  `sionna-mimo-csi-feedback`, all `sionna-example-*` suites, and the Python
-  contract tests.
+  `sionna-mimo-csi-feedback`, `sionna-ideal-rate`, all `sionna-example-*`
+  suites, and the Python contract tests.
 
 ## Validation environment
 
@@ -58,10 +58,12 @@ These follow the workspace `README.md`:
   `CMakeLists.txt` change triggers a full local rebuild of more than an hour,
   so builds run on ai1.
 - Live sweeps use `examples/watchdog-mimo.sh` (`--help` lists every setting).
-- `sionna-venv` currently has Sionna 2.0.1, while the repository pins 2.2.0.
-  All acceptance tests below use the deterministic fixed-CFR path or frozen
-  CFR data and do not need ray tracing. If a subphase needs a live RT run, I
-  ask before changing the user's environment.
+- The local `sionna-venv` has Sionna 2.0.1; ai1's `sionna-venv` has the
+  pinned 2.2.0 (Mitsuba 3.9.1, Dr.Jit 1.5.0). Unit and native acceptance tests
+  use the deterministic fixed-CFR path or frozen CFR data and need no ray
+  tracing. Live ray-tracing checks are named as such below (6.9, 6.10). They
+  run only on ai1 and only after asking, because its GPU is shared. I ask
+  before changing either environment.
 
 ## Overview
 
@@ -388,6 +390,11 @@ tests, docs.
 
 ### 6.9 Multi-antenna stations and several streams per station
 
+**Status.** Planned. Scope tightened on 4 December 2026 after a review: the
+Sionna RT check is done (no arrays per device), and the cut, its
+normalization, stream power, the meaning of `streams`, the feedback and
+sounding limits and the live checks are now fixed in advance.
+
 **Problem.** Every station has one antenna and receives one stream. The Sionna
 server traces one TX array and one RX array for all nodes of a run, so a run
 cannot mix antenna counts (for example 8 AP and 4 STA antennas). The MU
@@ -396,52 +403,87 @@ SU N×N still needs the separate SU monolith.
 
 **Scope (minimal; extend existing classes, no new ones).**
 
-- Antennas per node. The server keeps its single TX and RX array, both set to
-  the largest node array of the run. `SionnaPropagationCache` cuts every
-  directed CFR to the ports of its sender and receiver, taking the centred
-  sub-array (middle rows and columns) so the phase centre stays at the node.
-  One map `nodeId -> (rows, columns)`; nodes without an entry use the largest
-  array. First step: check whether the pinned Sionna RT supports arrays per
-  device; if it does, use that and skip the cutting.
+- Antennas per node. Sionna RT has no arrays per device: checked on 4 December
+  2026, both 2.0.1 (local) and the pinned 2.2.0 (ai1) trace every link with
+  the scene-wide `scene.tx_array` and `scene.rx_array`. The server therefore
+  keeps its single TX and RX array, and `SionnaPropagationCache` cuts every
+  directed CFR to the ports of its sender and receiver.
+  - Opt-in. Without a per-node map nothing changes: today's arrays, no cut.
+    With the map `nodeId -> (rows, columns)`, every Wi-Fi node of the run
+    needs an entry, and both traced arrays become $R\times C$ with $R$ the
+    largest row count and $C$ the largest column count over all entries (a
+    1×8 AP and 2×2 STAs give 2×8).
+  - Only rows and columns are per node. Spacing, element pattern and
+    polarization stay those of the TX or RX array of the server. Dual
+    polarization is refused with a map.
+  - Cut. A node with $r\times c$ elements keeps rows
+    $\lfloor (R-r)/2\rfloor\ldots$ and columns $\lfloor (C-c)/2\rfloor\ldots$
+    of the traced array. When $R-r$ or $C-c$ is odd, the sub-array centre lies
+    half an element spacing ($\lambda/4$ at $\lambda/2$ spacing) off the node
+    position; this is documented, not corrected.
+  - Normalization. The traced CFR is normalized over all $R\times C$ ports
+    (model section 4.3), and the cache rejects a snapshot whose mean power
+    differs from 1 by more than 1e-3. After the cut, the cache therefore
+    renormalizes the sub-matrix to unit mean power $\bar P_\mathrm{sub}$ and
+    adds $-10\log_{10}\bar P_\mathrm{sub}$ dB to that link's wideband loss.
+    The physical channel $H_\mathrm{norm}\sqrt{\bar P}$ stays unchanged.
 - MU precoder with per-user streams. User $u$ has $N_{r,u}$ antennas and
   $n_u\le\min(N_{r,u},4)$ streams. Its receive combiner $G_u[k]$ holds the first
   $n_u$ left singular vectors of $H_u[k]$. The rows $G_u^H[k]H_u[k]$ of all
   users are stacked, and the existing ZF, RZF or MMSE precoder is applied to the
-  stacked $\sum_u n_u\times N_t$ channel. With $N_{r,u}=1$ this is today's
-  precoder exactly. Constraint: $\sum_u n_u\le\min(N_t,8)$.
+  stacked $S\times N_t$ channel, $S=\sum_u n_u$. Power: $\lVert
+  W[k]\rVert_F^2=S$ (equal power per stream, as the fixed precoder of model
+  section 5.13 already does); MMSE uses $S\,I$ and applies $\rho_u$ to every
+  row of user $u$. With $N_{r,u}=1$ this is today's precoder exactly.
+  Constraint: $S\le\min(N_t,8)$. ZF on the stacked rows also separates the
+  streams of one user, so a user gets no SVD gain among its own streams
+  (block diagonalization would); this is documented, not added.
 - Receiver. User $u$ detects its $n_u$ streams with LMMSE over its $N_{r,u}$
   antennas; the other users' streams $H_uW_{-u}$ enter the interference
   covariance. The per-stream SINRs go into the existing effective-SINR mapping,
   which already handles several streams for SU.
-- Scheduler and rates. All STAs of a run use the configured `streams`; grouping
-  still only chooses users. Ideal-CSI rates are chosen per user for its $n_u$,
-  and the TxVector carries the per-user NSS through ns-3.40's
-  `WifiTxVector::SetNss(nss, staId)`.
-- SU path. One multi-antenna STA uses SVD with `streams` streams; MRT stays for
-  one RX antenna. `precoding=open-loop` adds the unprecoded baseline (stream
-  $s$ on antenna $s$). The scheduler's SU fallback uses SVD instead of MRT for
-  multi-antenna STAs. The STA uplink stays at one stream.
+- Scheduler and rates. In MU, every user gets $n_u=$ `streams` (equal for all
+  STAs of a run); grouping still only chooses users. Ideal-CSI rates are chosen
+  per user for its $n_u$, and the TxVector carries the per-user NSS through
+  ns-3.40's `WifiTxVector::SetNss(nss, staId)`.
+- SU path. `streams` keeps the SU monolith's meaning: the NSS ceiling of the
+  rate control (ideal manager or Minstrel), with SVD precoding for a
+  multi-antenna STA; MRT stays for one RX antenna. `precoding=open-loop` adds
+  the unprecoded baseline (stream $s$ on antenna $s$). The scheduler's SU
+  fallback uses SVD instead of MRT for multi-antenna STAs, with the NSS the
+  ideal manager picks for the same CSI. The STA uplink stays at one stream.
 - Monolith and watchdog: `staAntennaCount` 1–8 (equal for all STAs of a run),
   `streams` per STA, watchdog list `STA_ANTENNAS`, run name `<n>STA<antennas>`.
+  `staAntennaCount=1` sets no per-node map.
 
 **Limits and their error messages.** Each limit is checked when the run is
 configured. The message names the limit and the option to change, for example
 "streams=3 exceeds staAntennaCount=2". Checked limits: `streams` > STA antennas;
 more than 4 streams per MU user (802.11ax); total MU streams > AP antennas or
-> 8; a node array larger than the traced array.
+> 8; a per-node map that misses a Wi-Fi node; a map with a dual-polarized
+array; `muFeedback=coarse|fine` or `soundingIntervalMs>0` with
+`staAntennaCount>1` (the 6.6 report and the 6.7 report size cover one column,
+$N_c=1$).
 
 **Acceptance.**
 
 - With one RX antenna per STA, all existing MU references are byte-identical
   (ZF, RZF, MMSE; fixed and adaptive grouping).
-- Cutting returns exactly the selected rows and columns of the traced CFR. One
-  live comparison against a direct trace of the sub-array is documented with
-  its tolerance.
+- Unit test: the cut returns exactly the selected rows and columns of the
+  traced CFR, renormalized, and $|H_\mathrm{norm}|^2\cdot10^{-L_\mathrm{wb}/10}$
+  is unchanged per port within 1e-12.
+- Live check on ai1 (one short run, after asking): a 2×2 sub-array cut from
+  a 4×4 trace equals a direct 2×2 trace of the same link (even differences,
+  so the centres coincide): relative Frobenius error of the physical CFR per
+  link at most 1e-5, wideband loss within 0.01 dB. GPU traces differ by about 1e-6 between server processes.
 - Two 2-antenna users with 2 streams each on a 4-antenna AP: residual
   inter-user interference below 1e-10 with ZF, per-stream SINR equal to an
   independent NumPy reference within 1e-9.
-- With one STA, the MU monolith reproduces the SU monolith's 1×1 … 8×8 SVD
-  antenna sweep within run-to-run noise.
+- Live check on ai1 (after asking): with one STA, the MU monolith and the SU
+  monolith run the 1×1, 2×2, 4×4 and 8×8 SVD points with the same scene,
+  positions, seed, `RATE_CONTROL=ideal` and `ldpc=true`. Per point, the mean
+  PHY SNR agrees within 0.1 dB and the goodput within 2 %; the protocol lists
+  the remaining differences between the two examples.
 - Every limit above has a test that checks its error text.
 
 **Files.** `model/sionna-propagation-cache.{h,cc}`,
@@ -449,8 +491,9 @@ more than 4 streams per MU user (802.11ax); total MU streams > AP antennas or
 `model/he-dl-mu-mimo-link-abstraction.{h,cc}`,
 `model/sionna-dl-mu-mimo-scheduler.{h,cc}`,
 `model/sionna-ideal-rate-wifi-manager.cc`, `helper/sionna-mimo-helper.{h,cc}`,
-MU monolith and runner, `watchdog-mimo.sh`, tests, docs. The server changes
-only if Sionna RT offers arrays per device.
+MU monolith and runner, `watchdog-mimo.sh`, tests, docs. The server keeps
+its code; the run sets its TX and RX arrays to $R\times C$ through the
+existing array messages.
 
 ### 6.10 Several APs
 
@@ -466,24 +509,25 @@ more than one AP.
   order: with $n$ = `numStas`/`numAps`, AP $k$ serves STAs $kn$ to
   $(k+1)n-1$.
 - The SU fallback and the one-STA MRT hook set their precoder per transmitter
-  node (`SetPrecodingMatrix(txNodeId, W)`); the reciprocal reverse path is
-  configured per AP, unless 6.9's antennas per node already make it
-  unnecessary.
+  node (`SetPrecodingMatrix(txNodeId, W)`). The reciprocal reverse path is
+  configured per AP; 6.9's per-node arrays give every AP its own port count,
+  so nothing else changes there.
 - Outputs: `config.txt` records each STA's AP; the throughput CSV stays as is.
 - Watchdog: several AP positions per placement; run name
   `<APs>AP<antennas>_<STAs>STA<antennas>`, where `<STAs>` is the total.
 - Interference between BSSs keeps today's scalar model (see out of scope).
 
 **Limits and their error messages.** `numStas` not divisible by `numAps`;
-number of AP positions ≠ `numAps`; more than 8 STAs per AP, or more STAs per
-AP than AP antennas for a fixed MU group.
+number of AP positions ≠ `numAps`; more than 8 STAs per AP; a fixed MU group
+whose streams (STAs per AP × `streams`, see 6.9) exceed the AP antennas or 8.
 
 **Acceptance.**
 
 - `numAps=1` reproduces the current outputs byte-identically.
-- Two APs that cannot hear each other: each BSS reaches its single-BSS
-  throughput within run-to-run noise. Two co-channel APs close together: the
-  BSSs share airtime.
+- Live checks on ai1 (after asking), same seed and settings as the single-BSS
+  runs: two APs that cannot hear each other each reach their single-BSS
+  goodput within 2 %; two co-channel APs close together share airtime, so
+  each BSS gets clearly less than alone.
 - MU groups contain only the STAs of their own AP (scheduler diagnostics).
 - Every limit above has a test that checks its error text.
 
@@ -501,6 +545,9 @@ acceptance target.
   frequency-selective channels or frozen Sionna CFR from `data/`, with 4 to 8
   stations. It compares SU and MU with the same coding, GI and rate-selection
   class; ZF and MMSE; perfect and quantized feedback; sounding off and on.
+  The sounding comparison needs a channel that changes over time (a
+  deterministic time-varying channel or a frozen CFR time series); on a
+  static channel only the airtime cost of sounding shows, not the CSI age.
 - Machine-readable output, ExampleAsTest reference, model-document section with
   the result table, PDF.
 

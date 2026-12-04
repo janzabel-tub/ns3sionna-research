@@ -1,6 +1,6 @@
 # ns3sionna: MIMO-Abstraktionsmodell für IEEE 802.11ax
 
-Stand: 27. November 2026 · Arbeitszweig `feature/su-mimo-minimal` · Basis
+Stand: 4. Dezember 2026 · Arbeitszweig `feature/su-mimo-minimal` · Basis
 ns-3.40 und ns3sionna c896b858
 
 Dieses Dokument beschreibt den **aktuellen** Modellvertrag: Datenfluss,
@@ -13,7 +13,8 @@ stehen nicht mehr hier, sondern in den folgenden Dokumenten:
 - [Phase-5-Messvertrag](doc/phase5-messvertrag.md): Kalibrier-, Studien-,
   Cache-/IPC- und Reproduzierbarkeitswerkzeuge (der frühere Abschnitt 5.19).
 - [MU-MIMO-Verbesserungsplan](doc/mu-mimo-improvement-plan-2026-11-19.md):
-  Phase 6; die Teilphasen 6.1 bis 6.6 und 6.8 sind abgeschlossen.
+  Phase 6; die Teilphasen 6.1 bis 6.8 sind abgeschlossen, 6.9 bis 6.11
+  geplant.
 
 ## 1. Ziel, Abgrenzung und aktueller Stand
 
@@ -51,8 +52,10 @@ aber nicht automatisch in den Simulationsablauf eingebunden.
 | SU Open-Loop Spatial Multiplexing mit linearem MMSE | E2E | 5.1, 5.2 |
 | Festes Precoding $W[k]$, MRT, SVD, räumliche Wasserfüllung | E2E über Helper | 5.9–5.11 |
 | Quantisiertes HE-/EHT-SU-Feedback, CSI-Alterung | E2E mit explizit übergebener CSI, ohne Sounding | 5.12 |
-| DL MU-MIMO mit festem, ZF- oder RZF-Precoder | E2E über `InstallDownlink` | 5.13–5.16, 5.22 |
+| DL MU-MIMO mit festem, ZF-, RZF- oder SNR-gewichtetem MMSE-Precoder | E2E über `InstallDownlink` | 5.13–5.16, 5.22 |
 | DL MU adaptive Gruppierung und ideale Ratenwahl | E2E, Default im MU-Performanzbeispiel | 5.22 |
+| DL MU komprimierte HE-MU-Rückmeldung (Codebooks (7,5)/(9,7), $N_g$ 4/16) | E2E, optional | 5.25 |
+| DL MU periodisches Sounding: Sendezeit und CSI-Alter | E2E, optional, ohne NDPA-/NDP-Rahmen | 5.26 |
 | UL MU-MIMO (gemeinsame ZF-/MMSE-Detektion, HE-TB) | API und Adapter, kein Trigger-Scheduler | 5.17, 5.18 |
 | Reziproker HE-Rückkanal | E2E, optional | 5.21 |
 | Effective-SINR: mittlere uncodierte BER (Default), EESM (explizit) | E2E | 5.6, 5.20 |
@@ -64,10 +67,14 @@ Diese Annahmen gelten für alle Ergebnisse des Modells; die vollständige Liste
 der Grenzen steht in Abschnitt 8.
 
 - Perfekte Kanalkenntnis am Empfänger, ideale Zeit- und Frequenzsynchronisation.
-- Downlink-MU verwendet die perfekte, unquantisierte CFR als Rückmeldung. Der
-  Live-Sionna-Provider des MU-Performanzbeispiels liefert nur CSI zum
-  Sendezeitpunkt; CSI-Alterung ist nur mit synthetischen Providern nutzbar.
-- Sounding (NDPA, NDP, Trigger, Beamforming-Berichte) belegt keine Sendezeit.
+- Downlink-MU verwendet standardmäßig die perfekte, unquantisierte CFR als
+  Rückmeldung; die komprimierte HE-MU-Rückmeldung ist optional (Abschnitt
+  5.25). Ohne Sounding liefert der Live-Sionna-Provider des
+  MU-Performanzbeispiels CSI zum Sendezeitpunkt.
+- Sounding ist standardmäßig aus und belegt dann keine Sendezeit. Mit
+  `soundingInterval` belegt eine periodische Sequenz die analytische Dauer von
+  NDPA, NDP, Trigger und Berichten, und MU-PPDUs verwenden die CSI vom Beginn
+  des letzten Soundings (Abschnitt 5.26).
 - MU-Stationen besitzen eine Antenne und einen Stream; der MU-Scheduler nutzt
   die Vollband-RU, LDPC mit HE-MCS 0–11, wenn AP und alle Gruppenmitglieder es
   unterstützen, sonst BCC mit HE-MCS 0–9 und nur auf der 242-Ton-RU (20 MHz).
@@ -119,7 +126,7 @@ Small-Scale-Fading und der skalare Wideband-Verlust bestimmt die Referenz-SNR.
 | 4 | MU-MIMO: Snapshot, festes/ZF/RZF-Precoding, HE-DL-MU-PHY, Laufzeit-CSI, Downlink-Scheduler, UL-Kern und HE-TB-Adapter | im dokumentierten Umfang abgeschlossen; UL ohne Trigger-Scheduler |
 | 5 | Kalibrierpilot, Kanal- und Cachestudien, R1–R6 Reproduzierbarkeit und Backends | im dokumentierten Umfang abgeschlossen |
 | nach 5 | allgemeine BER-Abbildung (5.20), reziproker HE-Rückkanal (5.21), adaptive MU-Gruppierung und ideale MU-Raten (5.22), HE-Kanäle bis 160 MHz, UDP-Transport | implementiert |
-| 6 | MU-MIMO-Realismus und faire SU/MU-Vergleiche | 6.1–6.6 und 6.8 abgeschlossen; 6.7 und 6.9–6.11 geplant, siehe Verbesserungsplan |
+| 6 | MU-MIMO-Realismus und faire SU/MU-Vergleiche | 6.1–6.8 abgeschlossen; 6.9–6.11 geplant, siehe Verbesserungsplan |
 
 Abnahmekriterien und Belege je Unterphase stehen im
 [Protokoll](doc/mimo-entwicklung-und-validierung.md).
@@ -1688,8 +1695,8 @@ Frequenz-/Antennendimensionen, Endlichkeit, Last und Rang vor einer
 Zustandsänderung. Protocol Buffers, Serialisierung, Batching, Rohkanalcache,
 ZMQ, Server, Sionna RT, SU-Helper, EESM/PER und der Spectrum-Rechenpfad
 bleiben unverändert. Den konkreten Scheduler beschreibt Abschnitt 5.22.
-Automatische Sounding-/Feedbackereignisse, EHT und ein UL-Trigger-Scheduler
-sind nicht implementiert.
+Den periodischen Sounding-Ablauf übernimmt der Scheduler (Abschnitt 5.26);
+EHT und ein UL-Trigger-Scheduler sind nicht implementiert.
 
 ### 5.17 Gemeinsame Uplink-ZF-/MMSE-Detektion der Unterphase 4.7
 
@@ -2907,10 +2914,10 @@ Datierte Läufe, Messwerte und Abnahmebelege stehen im
 | `sionna` | Datenvertrag, Cache, Standard-Snapshotprovider, SU-Adapter, MMSE und Precoding; DL-MMSE-Precoder gegen RZF, ZF und Matched-Filter; zwei APs mit unabhängigen MU-Zuständen und Kanälen auf einem Kanal; echte HE-SU- und HE-DL-MU-Empfänge über `MultiModelSpectrumChannel` einschließlich korreliertem Fehlerfall und Mithörer |
 | `dl-mu-mimo-ru` | DL-MU-Kern: RU-Gruppenleistung, relative Gewichte, Tonauswahl, Invarianz außerhalb der RU |
 | `he-dl-mu-spectrum-ru` | belegte RU-Töne, Präambelraster 312,5/78,125 kHz, Mithörer und fremder AP |
-| `dl-mu-mimo-runtime` | Laufzeit-CSI, feste und korrelationsbasierte Gruppen, ZF/RZF/MMSE, quantisierte MU-Rückmeldung, Negativfälle; Scheduler-TxVector mit LDPC bei 40/80/160 MHz, Ablehnung von BCC auf 484 Tönen, GI 1600/3200 ns mit `IDEAL_CSI`; TypeId, Attribute, Zähler und `Decision`-Trace des Schedulers; LDPC-Codierung nach `ResetTxVector()`; SU-Fallback-MRT mit gealterter CSI gleich $2\rho\cos^2(\pi f d)$ |
+| `dl-mu-mimo-runtime` | Laufzeit-CSI, feste und korrelationsbasierte Gruppen, ZF/RZF/MMSE, quantisierte MU-Rückmeldung, Negativfälle; Scheduler-TxVector mit LDPC bei 40/80/160 MHz, Ablehnung von BCC auf 484 Tönen, GI 1600/3200 ns mit `IDEAL_CSI`; TypeId, Attribute, Zähler und `Decision`-Trace des Schedulers; LDPC-Codierung nach `ResetTxVector()`; SU-Fallback-MRT mit gealterter CSI gleich $2\rho\cos^2(\pi f d)$; Sounding auf festem Kanal: Belegung innerhalb 1 % von $T_\mathrm{sound}/T_s$, jede HE-MU-PPDU mit der CSI vom Beginn des letzten Soundings |
 | `ul-mu-mimo`, `he-ul-mu-mimo-phy-adapter` | UL-ZF/MMSE-Kern, HE-TB-/Triggeradapter, fehlende und nicht gleichzeitige Nutzer |
 | `he-effective-sinr-mapping` | BER-Formen, Inverse, AWGN-Parität von 22 MCS-/Codierungspaaren, SU/MU-Anwendung |
-| `sionna-mimo-csi-feedback` | Givens-Feedback, Quantisierung, CSI-Zeitachse; HE-MU-Feedbacktöne, Berichtsgröße und bitgenaue Winkel gegen die NumPy-Referenz; Schätzung ohne Quantisierung gleich perfekter CSI, IUI fällt mit feinerem Codebook und dichterer Gruppierung, Delta-SNR-Rundung |
+| `sionna-mimo-csi-feedback` | Givens-Feedback, Quantisierung, CSI-Zeitachse; HE-MU-Feedbacktöne, Berichtsgröße und bitgenaue Winkel gegen die NumPy-Referenz; Schätzung ohne Quantisierung gleich perfekter CSI, IUI fällt mit feinerem Codebook und dichterer Gruppierung, Delta-SNR-Rundung; $T_\mathrm{sound}$ gegen die Python-Referenz für 2/4/8 Stationen bei 20/40/80 MHz, Ablehnung eines Berichts über 5,5 ms |
 | `sionna-ideal-rate` | ideale SU-Ratenwahl: Rang-1-Kanal wählt NSS 1, gut konditionierter Kanal bei hoher SNR vollen Rang, beide gleich dem Offline-Argmax; gesättigter Lauf auf fester 4×4-CFR mit konstanter Argmax-Rate und PER-Prüfung |
 | `sionna-example-*` | ExampleAsTest-Referenzen: SU-Minimal, SU-Precoding positiv und negativ, Helper-Negativfälle, MU-Vergleich |
 | Python | `tests.test_mimo_data_contract`, `tests.unit_tests`, `tests/test_imports.py`, Werkzeugtests unter `tools/` |
@@ -2919,7 +2926,8 @@ Datierte Läufe, Messwerte und Abnahmebelege stehen im
 
 Die letzten dokumentierten Gesamtläufe stehen in den Protokollabschnitten 7.18
 (9. November 2026, sieben native Suites) und 7.19 (10. November 2026); der
-Phase-6-Prüfumfang lief zuletzt am 2. Dezember 2026 (Abschnitt 7.28).
+Phase-6-Prüfumfang lief zuletzt am 2. Dezember 2026 (Abschnitt 7.28); die
+Fälle der Teilphase 6.7 kamen am 3. Dezember 2026 hinzu (Abschnitt 7.30).
 
 ### 7.1 Konsistenzprüfung des MU-Beispiels
 
@@ -3009,7 +3017,8 @@ stehen im Protokoll, Abschnitt 7.20.
 
 - Der Server verwendet ein gemeinsames TX- und ein gemeinsames RX-Array. Der
   Snapshotvertrag (Abschnitt 4.5) kann heterogene RX-Geometrien abbilden, das
-  Raytracing nicht.
+  Raytracing nicht: Auch Sionna RT 2.2.0 kennt nur szenenweite Arrays
+  (`scene.tx_array`, `scene.rx_array`).
 - Knoten ohne explizite Orientierung behalten die Serverorientierung
   [0, −180, 0].
 - Der reziproke Rückkanal (Abschnitt 5.21) ist ideale Portreziprozität ohne
@@ -3054,12 +3063,17 @@ stehen im Protokoll, Abschnitt 7.20.
   eine Empfangsantenne, $N_g$ 4/16 nur bei 20/40/80 MHz, mittlere SNR
   unquantisiert, Feedbacktöne nicht gegen die IEEE-Tabelle geprüft.
   Rekonstruierte SU-Precoder werden abgelehnt.
-- Kein Sounding-Overhead. Der Live-Sionna-Provider des MU-Performanzbeispiels
-  liefert nur aktuelle CSI.
+- Sounding (Abschnitt 5.26) ist optional. Ohne Sounding kostet die
+  Rückmeldung keine Sendezeit und die CSI ist aktuell. Mit Sounding: keine
+  NDPA-/NDP-Rahmen und kein MAC-Feedbacktransport, alle MU-Stationen werden
+  sondiert, eine Bericht-MCS für alle, keine Packet Extension, keine
+  verlorenen Berichte; die CSI zählt ab Sequenzbeginn statt ab NDP.
 - ZF und RZF arbeiten auf der einheitsnormierten CFR. Für ZF ist das
   unerheblich, weil Zeilenskalierung nur die Spaltennormen ändert. RZF mit
   frei gewähltem $\alpha$ ist bei ungleichen Pfadverlusten kein
-  MMSE-Precoder.
+  MMSE-Precoder; dafür gibt es den SNR-gewichteten MMSE-Precoder (Abschnitt
+  5.14). Er gleicht bei ungleichen $\rho_u$ die SINR an und maximiert nicht
+  die Summenrate.
 - Die Leistungsnorm ist eine Summenleistung je Subcarrier; eine Grenze je
   Sendeantenne gibt es nicht.
 - ns-3.40 führt im TxVector ein LDPC-Kennzeichen für alle Nutzer; eine
@@ -3112,12 +3126,13 @@ Die oben genannten Grenzen mit dem größten Einfluss auf MU-Ergebnisse sind im
 eingeplant. Abgeschlossen sind 6.1 (PHY-Wirkung des MU-Beispiels und
 PER-Konsistenzprüfung, Abschnitt 7.1), 6.2 (standardkonformer MU-TxVector),
 6.3 (Scheduler als ns-3-Objekt mit Standardprovider), 6.4 (gleiche
-Ratenwahlklasse für SU und MU, Abschnitt 5.24) und 6.5 (senderbezogener
+Ratenwahlklasse für SU und MU, Abschnitt 5.24), 6.5 (senderbezogener
 Adapterzustand, SU-Fallback mit CSI zu $t_\mathrm{csi}$), 6.6 (komprimierte
-MU-Rückmeldung, Abschnitt 5.25) und 6.8 (SNR-gewichtetes MMSE, Abschnitt 5.14),
-dazu der Codierungspatch für HE-Empfänger (Abschnitt 5.23). Offen sind
-Sounding-Overhead mit gealterter CSI (6.7), Mehrantennen-Stationen mit mehreren
-Streams je Station (6.9), mehrere APs (6.10) und das Phasenbeispiel 6.11.
+MU-Rückmeldung, Abschnitt 5.25), 6.7 (Sounding-Sendezeit und CSI-Alter,
+Abschnitt 5.26) und 6.8 (SNR-gewichtetes MMSE, Abschnitt 5.14), dazu die
+Kernpatches für die HE-Empfängercodierung und die BSRP-Antwort (Abschnitt
+5.23). Offen sind Mehrantennen-Stationen mit mehreren Streams je Station
+(6.9), mehrere APs (6.10) und das Phasenbeispiel 6.11.
 UL-MU im Simulationsablauf, strahlmusterabhängige Interferenz, koordinierte
 Multi-AP-Verfahren und EHT bleiben danach offen.
 
@@ -3254,11 +3269,10 @@ Allgemeinen BER-Vergleich ausführen:
     ./ns3 run "ns3_wifi_ber_mapping --reference=contrib/sionna/data/he_mcs0_bcc_32_matlab_r2026a.json"
     ./ns3 run "ns3_wifi_ber_mapping --mapping=EESM --beta=2 --mcs=3 --sinrs=1,10"
 
-PDF neu erzeugen:
+PDF neu erzeugen, im Verzeichnis `contrib/sionna`:
 
-    python contrib/sionna/tools/render_model_pdf.py \
-      contrib/sionna/ns3sionna_mimo_model.md \
-      contrib/sionna/ns3sionna_mimo_model.pdf
+    pandoc -f markdown+tex_math_single_backslash ns3sionna_mimo_model.md \
+      -o ns3sionna_mimo_model.pdf --pdf-engine=xelatex
 
-Das Rendering-Skript benötigt nur Matplotlib und läuft im vorhandenen
-CPU-Environment.
+Ohne Pandoc und XeLaTeX erzeugt `tools/render_model_pdf.py` eine einfache
+Ersatzfassung nur mit Matplotlib; Formeln bleiben dort LaTeX-Quelltext.

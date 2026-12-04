@@ -332,9 +332,13 @@ small, idempotent ns-3.40 payload-context patch. Details and formulas are in
 
 ## TCP/MIMO experiment runner
 
-Use [performance-sionna-mimo](examples/performance-sionna-mimo.md) for configurable
-TCP downlinks with two AP/STA pairs on one channel, antenna/channel-width sweeps,
-ideal SVD beamforming, and 100 ms throughput and average PHY SNR summaries.
+Use the SU monolith runner
+[performance-sionna-mimo-monolith.sh](examples/performance-sionna-mimo-monolith.sh)
+for configurable TCP or UDP downlinks from one AP to several stations on one
+channel (station sweep 1, 2, 4, …), antenna and channel-width sweeps,
+open-loop or ideal SVD precoding,
+`RATE_CONTROL=ideal|minstrel`, and 100 ms throughput and average PHY SNR
+summaries. The script header lists every setting.
 
 For the single-AP MU TCP example, set `ENABLE_MU_DIAGNOSTICS=true` to record
 scheduler rejection reasons and per-user eligibility, actual PPDU allocations,
@@ -342,7 +346,8 @@ native PHY airtime, MAC acknowledgment outcomes and CW/backoff changes. It also
 enables existing MIMO SINR/PER traces; full PCAP is unnecessary for these checks.
 The MU runner now defaults to `MU_GROUPING=adaptive MU_RATE_CONTROL=ideal-csi`:
 it serves eligible subsets, keeps the oldest-served eligible user, and selects
-MU MCS 0–9 from the group's channel and existing error model. SU Minstrel learning
+MU MCS 0–11 with LDPC (0–9 with BCC) from the group's channel and existing
+error model. SU Minstrel learning
 excludes externally selected MU outcomes. This is an explicit ideal-CSI policy,
 with no collision prediction. `MU_GROUPING=fixed MU_RATE_CONTROL=station-manager`
 retains the old baseline; power, EDCA and uplink modeling are unchanged. See the
