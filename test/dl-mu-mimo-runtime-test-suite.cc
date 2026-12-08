@@ -736,6 +736,10 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
         {
             ++diagnosticDecisions;
             outcomes.insert(decision.outcome);
+            for (std::size_t i = 0; i < decision.users.size(); ++i)
+            {
+                outcomes.insert("user" + std::to_string(i + 1) + ":" + decision.users[i].eligibility);
+            }
             if (decision.outcome == "bcc_ru_not_allowed")
             {
                 Simulator::Stop();
