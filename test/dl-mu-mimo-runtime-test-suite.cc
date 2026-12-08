@@ -747,7 +747,9 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
         }
     };
 
-    // rx > 1 (6.9): user id sees AP antennas (id-1)*rx .. id*rx-1 one-to-one.
+    // User id gets rows (id-1)*rx.. of the 2rx x 2rx Sylvester Hadamard matrix
+    // (rx = 1: [1 1] and [1 -1]): orthogonal users and no zero entry, since
+    // non-HE frames use the first antenna pair.
     static MultiUserChannelSnapshot Snapshot(Time t, uint32_t grid, uint32_t apNodeId,
                                              const std::vector<uint32_t>& staNodeIds,
                                              uint32_t rx = 1)
@@ -759,14 +761,13 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
             std::vector<int> frequencies(grid);
             for (uint32_t k = 0; k < grid; ++k)
             {
-                if (rx == 1)
+                for (uint32_t r = 0; r < rx; ++r)
                 {
-                    channel.Set(k, 0, 0, {1.0, 0.0});
-                    channel.Set(k, 0, 1, {id == 1 ? 1.0 : -1.0, 0.0});
-                }
-                for (uint32_t r = 0; rx > 1 && r < rx; ++r)
-                {
-                    channel.Set(k, r, (id - 1) * rx + r, {1.0, 0.0});
+                    for (uint32_t c = 0; c < 2 * rx; ++c)
+                    {
+                        const uint32_t row = (id - 1) * rx + r;
+                        channel.Set(k, r, c, {__builtin_popcount(row & c) % 2 ? -1.0 : 1.0, 0.0});
+                    }
                 }
                 frequencies[k] = k;
             }
