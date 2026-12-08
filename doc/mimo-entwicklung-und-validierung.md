@@ -2407,3 +2407,46 @@ Soundings und Belegung zählen im Verkehrsfenster 0,5 bis 2 s.
   veraltete CSI; das erklärt die PER von etwa 0,14 bei kaum verändertem Median.
   Das CSI-Alter wirkt damit in diesen Läufen gröber als in einem stetig
   veränderlichen Kanal.
+
+### 7.31 Teilphase 6.9: Mehrantennen-Stationen im Downlink-MU
+
+Stand 8. Dezember 2026, ai1, Commits `a796308` bis `41c536b`. Modell:
+Abschnitt 5.27.
+
+**Umsetzung.** Minimal, mit dem Nutzer entschieden: kein Schnitt der
+Serverarrays und kein Empfangskombinierer. Der reziproke Stern bildet jeden
+AP/STA-Kanal mit dem TX-Array am AP und dem RX-Array an der Station ab, AP und
+Stationen dürfen also verschiedene Antennenzahlen haben. Jede Station erhält
+einen Stream je Antenne; ZF, RZF und MMSE laufen auf den gestapelten Zeilen
+aller Antennen. Beim Testen fielen drei Fehler auf, alle vor jedem Live-Lauf
+behoben: Die Laufzeit prüfte NSS je Nutzer nicht mehr (NSS 2 bei einer Antenne
+wurde angenommen; jetzt NSS $=N_r$, `ab196da`), `InstallDownlink` verlangte
+noch Stationen mit einer Antenne (`66db931`), und der neue Schedulertest gab
+Station 2 ein Nullelement im ersten Antennenpaar, über das Nicht-HE-Rahmen
+laufen; ihre ADDBA-Anfrage kam nie an (Testkanal jetzt Hadamard-Zeilen,
+`41c536b`).
+
+**Tests (ai1).**
+
+- `sionna`, `DlMuMimoZfRzfAnalyticalTest`: zwei Nutzer mit je zwei Antennen an
+  vier AP-Antennen, $\bar H=I+cE_{02}$, $|c|=1$. ZF liefert für alle vier
+  Streams $\mathrm{SINR}=\rho/5$ (Toleranz $10^{-9}\rho$) und
+  Inter-User-Interferenz unter $10^{-10}$; MMSE bei gleicher SNR gleicht RZF mit
+  $\alpha=S/\rho=4/\rho$ auf $10^{-12}$.
+- `sionna`, Helpervalidierung: zwei Stationen mit zwei Antennen an vier
+  AP-Antennen werden angenommen; abgelehnt werden sechs Streams an vier
+  Antennen, `maxNss` $\neq N_r$, fünf Streams je MU-Nutzer, komprimierte
+  Rückmeldung und Sounding mit $N_r=2$. Geprüft wird die Ablehnung, nicht der
+  Meldungstext.
+- `dl-mu-mimo-runtime`, `DlMuMimoSchedulerTxVectorTest`, neuer Lauf: vier
+  AP-Antennen, zwei Stationen mit je zwei Antennen, 20 MHz, `IDEAL_CSI`, ZF.
+  Die erste HE-MU-PPDU trägt beide Stationen mit je $N_\mathrm{SS}=2$. Die
+  Ablehnung von NSS 2 bei einer Antenne besteht weiter.
+- `sionna-example-mumimo` (Stationen mit einer Antenne): Referenzlog
+  unverändert (113 s), die Rechnung mit $N_r=1$ ist also unverändert.
+
+Nicht gelaufen: der Live-Vergleich von MU- und SU-Monolith mit einer Station
+(Plan 6.9) und ein Live-Lauf mit `--test_scenario=2`; beide brauchen
+Raytracing auf ai1 und warten auf die Freigabe. Der Watchdog wurde nur mit
+`--dry-run` geprüft (`STA_ANTENNAS=(1 2)`, Laufnamen `..._1STA2_...`,
+übersprungene unzulässige Kombinationen).

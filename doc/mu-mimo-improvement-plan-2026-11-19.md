@@ -77,7 +77,7 @@ These follow the workspace `README.md`:
 | 6.6 | Quantized MU feedback (done 2 Dec 2026) | L | 6.5 |
 | 6.7 | Sounding airtime and sounding-driven CSI age (done 3 Dec 2026) | L | 6.6 |
 | 6.8 | SNR-aware MMSE precoder (done 2 Dec 2026) | S | 6.3 |
-| 6.9 | Multi-antenna stations and several streams per station | L | 6.8 |
+| 6.9 | Multi-antenna stations and several streams per station (done 8 Dec 2026, minimal) | L | 6.8 |
 | 6.10 | Several APs | M | 6.9 |
 | 6.11 | Phase example and end-to-end comparison | M | 6.1–6.10 |
 
@@ -390,10 +390,23 @@ tests, docs.
 
 ### 6.9 Multi-antenna stations and several streams per station
 
-**Status.** Planned. Scope tightened on 4 December 2026 after a review: the
-Sionna RT check is done (no arrays per device), and the cut, its
-normalization, stream power, the meaning of `streams`, the feedback and
-sounding limits and the live checks are now fixed in advance.
+**Status.** Done on 8 December 2026 in a minimal form, decided with the user
+after a review the same day; model section 5.27, protocol 7.31. Differences
+from the scope below:
+
+- No per-node map and no cut. The reciprocal star canonicalizes every AP/STA
+  link to AP→STA, which Sionna traces with `scene.tx_array` at the AP and
+  `scene.rx_array` at the station, so $N_\mathrm{tx}\neq N_r$ already works.
+  All stations of a run share one antenna count; mixing counts stays open.
+- No receive combiner: $n_u=N_r$ (one stream per station antenna). With
+  $n_u=N_r$ the combiner is unitary and changes no SINR (model section 5.27);
+  $n_u<N_r$ is not offered.
+- The station uplink is open loop with up to $N_r$ streams (Minstrel picks
+  NSS), not one stream.
+- Not done: `precoding=open-loop` for one station, the SU-vs-MU monolith live
+  check, and tests of the exact error texts (the tests check rejection).
+
+Original scope (4 December 2026), kept for reference:
 
 **Problem.** Every station has one antenna and receives one stream. The Sionna
 server traces one TX array and one RX array for all nodes of a run, so a run

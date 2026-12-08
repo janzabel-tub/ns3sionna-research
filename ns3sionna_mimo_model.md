@@ -13,7 +13,7 @@ stehen nicht mehr hier, sondern in den folgenden Dokumenten:
 - [Phase-5-Messvertrag](doc/phase5-messvertrag.md): Kalibrier-, Studien-,
   Cache-/IPC- und Reproduzierbarkeitswerkzeuge (der frühere Abschnitt 5.19).
 - [MU-MIMO-Verbesserungsplan](doc/mu-mimo-improvement-plan-2026-11-19.md):
-  Phase 6; die Teilphasen 6.1 bis 6.8 sind abgeschlossen, 6.9 bis 6.11
+  Phase 6; die Teilphasen 6.1 bis 6.9 sind abgeschlossen, 6.10 und 6.11
   geplant.
 
 ## 1. Ziel, Abgrenzung und aktueller Stand
@@ -56,6 +56,7 @@ aber nicht automatisch in den Simulationsablauf eingebunden.
 | DL MU adaptive Gruppierung und ideale Ratenwahl | E2E, Default im MU-Performanzbeispiel | 5.22 |
 | DL MU komprimierte HE-MU-Rückmeldung (Codebooks (7,5)/(9,7), $N_g$ 4/16) | E2E, optional | 5.25 |
 | DL MU periodisches Sounding: Sendezeit und CSI-Alter | E2E, optional, ohne NDPA-/NDP-Rahmen | 5.26 |
+| DL MU mit Mehrantennen-Stationen, ein Stream je Stationsantenne | E2E, perfekte Rückmeldung ohne Sounding | 5.27 |
 | UL MU-MIMO (gemeinsame ZF-/MMSE-Detektion, HE-TB) | API und Adapter, kein Trigger-Scheduler | 5.17, 5.18 |
 | Reziproker HE-Rückkanal | E2E, optional | 5.21 |
 | Effective-SINR: mittlere uncodierte BER (Default), EESM (explizit) | E2E | 5.6, 5.20 |
@@ -75,7 +76,8 @@ der Grenzen steht in Abschnitt 8.
   `soundingInterval` belegt eine periodische Sequenz die analytische Dauer von
   NDPA, NDP, Trigger und Berichten, und MU-PPDUs verwenden die CSI vom Beginn
   des letzten Soundings (Abschnitt 5.26).
-- MU-Stationen besitzen eine Antenne und einen Stream; der MU-Scheduler nutzt
+- Alle MU-Stationen eines Laufs haben dieselbe Antennenzahl $N_r\leq4$ und
+  einen Stream je Antenne (Abschnitt 5.27); der MU-Scheduler nutzt
   die Vollband-RU, LDPC mit HE-MCS 0–11, wenn AP und alle Gruppenmitglieder es
   unterstützen, sonst BCC mit HE-MCS 0–9 und nur auf der 242-Ton-RU (20 MHz).
 - Die ideale MU-Ratenwahl (`IDEAL_CSI`) kennt Kanal, Empfangsgewinn und
@@ -126,7 +128,7 @@ Small-Scale-Fading und der skalare Wideband-Verlust bestimmt die Referenz-SNR.
 | 4 | MU-MIMO: Snapshot, festes/ZF/RZF-Precoding, HE-DL-MU-PHY, Laufzeit-CSI, Downlink-Scheduler, UL-Kern und HE-TB-Adapter | im dokumentierten Umfang abgeschlossen; UL ohne Trigger-Scheduler |
 | 5 | Kalibrierpilot, Kanal- und Cachestudien, R1–R6 Reproduzierbarkeit und Backends | im dokumentierten Umfang abgeschlossen |
 | nach 5 | allgemeine BER-Abbildung (5.20), reziproker HE-Rückkanal (5.21), adaptive MU-Gruppierung und ideale MU-Raten (5.22), HE-Kanäle bis 160 MHz, UDP-Transport | implementiert |
-| 6 | MU-MIMO-Realismus und faire SU/MU-Vergleiche | 6.1–6.8 abgeschlossen; 6.9–6.11 geplant, siehe Verbesserungsplan |
+| 6 | MU-MIMO-Realismus und faire SU/MU-Vergleiche | 6.1–6.9 abgeschlossen; 6.10–6.11 geplant, siehe Verbesserungsplan |
 
 Abnahmekriterien und Belege je Unterphase stehen im
 [Protokoll](doc/mimo-entwicklung-und-validierung.md).
@@ -1374,9 +1376,9 @@ Phase-4.1-Snapshot wie der feste Phase-4.2-Kern. Der absichtlich schmale
 Vertrag umfasst gleichzeitige perfekte Downlink-CSI, genau eine
 Empfangsantenne und genau den lokalen Stream null je Nutzer. Für $U$ Nutzer
 und $N_\mathrm{tx}$ AP-Antennen gilt $1\leq U\leq N_\mathrm{tx}$.
-Mehrere RX-Antennen oder Streams je Nutzer benötigen eine explizite
-Empfängerauswahl, Blockdiagonalisierung oder einen gemeinsamen
-Transceiververtrag und werden abgelehnt.
+Seit Unterphase 6.9 erhält ein Nutzer mit $N_r$ Antennen genau einen Stream je
+Antenne (Abschnitt 5.27); mit $N_r=1$ gilt der hier beschriebene Fall
+unverändert.
 
 Die Nutzer des Snapshots liegen bereits streng aufsteigend nach stabiler
 Nutzer-ID vor. Die als Menge behandelten Streamanforderungen dürfen in
@@ -1469,7 +1471,8 @@ wie in `DlMuMimoLinkModel`):
   \qquad \bar H_\rho[k]=\mathrm{diag}\bigl(\sqrt{\rho_u}\bigr)\bar H[k].
 \]
 
-Das ist RZF auf $\bar H_\rho$ mit $\alpha=U$; SVD, Rangprüfung (auf
+Das ist RZF auf $\bar H_\rho$ mit $\alpha=U$ (bei Mehrantennen-Stationen
+$\alpha=S$, Abschnitt 5.27); SVD, Rangprüfung (auf
 $\bar H_\rho$, positive Zeilengewichte ändern den Rang nicht), Ablehnungen und
 die Normierung $\Vert W[k]\Vert_F^2=U$ sind die von ZF/RZF. Zusätzlich muss
 für jeden Nutzer genau eine endliche, strikt positive $\rho_u$ vorliegen.
@@ -1629,7 +1632,8 @@ Der Laufzeitschlüssel lautet
 Die Nutzerfolge in \(K\) ist unabhängig von der Eingabereihenfolge streng
 nach stabiler Nutzer-ID sortiert. Unterphase 4.5 akzeptiert nur
 WIFI_PREAMBLE_HE_MU, Downlink, einen Stream und eine Empfangsantenne je Nutzer
-sowie mindestens zwei Nutzer pro Gruppe. Die ausgewählten Nutzer müssen
+sowie mindestens zwei Nutzer pro Gruppe; seit 6.9 gilt $N_\mathrm{SS}=N_r$ je
+Nutzer (Abschnitt 5.27). Die ausgewählten Nutzer müssen
 dieselbe RU belegen. Der Scheduler erhält diese geordnete Auswahl über
 DlMuMimoRuntimeSelection::GetUsers; nur ein anschließend ausgegebenes DlMuInfo
 mit exakt denselben STA-IDs, RUs und NSS kann den Zustand durch Lookup oder
@@ -2032,7 +2036,8 @@ HE-/MU-Genauigkeitsgarantie.
 Das MU-Performanzbeispiel bietet `reversePath=reciprocal-he` als neuen Default
 und `reversePath=legacy24` als explizite Vergleichsoption. Der Shellparameter
 heißt `REVERSE_PATH`. Im HE-Modus sendet jede STA genau einen Stream mit
-HE-Minstrel, MCS 0–9, und der nativen A-MPDU-Aggregation. Der AP verwendet
+HE-Minstrel, MCS 0–9, und der nativen A-MPDU-Aggregation (Mehrantennen-STAs
+bis zu $N_r$ Streams ohne Precoding, Abschnitt 5.27). Der AP verwendet
 alle vorhandenen Empfangsports im bestehenden MMSE-Kern; bei einem Stream ist
 dies MRC-äquivalent. Leistungs-, Rauschzahl-, Datenton- und BER-Verträge aus
 den vorigen Abschnitten bleiben erhalten.
@@ -2425,6 +2430,99 @@ lehnen Sounding ab.
 
 Nicht modelliert: Sounding eines Teils der Gruppe, eine Bericht-MCS je Station,
 Fehler im NDP oder Bericht, verlorene Berichte.
+
+### 5.27 Mehrantennen-Stationen im Downlink-MU (Unterphase 6.9)
+
+Alle Stationen eines Laufs haben dasselbe RX-Array mit $N_r$ Antennen, der AP
+hat $N_\mathrm{tx}$ Antennen. Der reziproke Stern (Abschnitt 5.21)
+kanonisiert jeden AP/STA-Kanal auf AP→STA; Sionna RT verfolgt ihn mit
+`scene.tx_array` am AP und `scene.rx_array` an der Station. $N_\mathrm{tx}$ und
+$N_r$ dürfen deshalb verschieden sein, ohne Änderung am Server oder an der
+IPC. Unterschiedliche Antennenzahlen zwischen Stationen sind nicht möglich
+(Abschnitt 8).
+
+**Streams.** Jeder Nutzer erhält einen Stream je Antenne, $n_u=N_r$. Mit $U$
+Nutzern gilt
+
+\[
+  S=\sum_u n_u=U N_r\leq N_\mathrm{tx}\leq 8,\qquad 1\leq N_r\leq 4 .
+\]
+
+Die Grenze $N_r\leq4$ ist die 802.11ax-Grenze von vier Streams je MU-Nutzer.
+Der Helper lehnt andere Kombinationen ab und verlangt `maxNss` $=N_r$.
+
+**Precoder.** ZF, RZF und MMSE (Abschnitt 5.14) stapeln die Zeilen aller
+Empfangsantennen aller Nutzer:
+
+\[
+  \bar H[k]=\begin{bmatrix}H_{u_0}[k]\\ \vdots\\ H_{u_{U-1}}[k]\end{bmatrix}
+  \in\mathbb C^{S\times N_\mathrm{tx}},\qquad H_u[k]\in\mathbb C^{N_r\times N_\mathrm{tx}} .
+\]
+
+Die Formeln bleiben, mit $S$ statt $U$: $\Vert W[k]\Vert_F^2=S$, also gleiche
+Leistung je Stream, und für MMSE
+
+\[
+  \widetilde W_\mathrm{MMSE}[k]
+    =\bar H_\rho^H[k]\left(\bar H_\rho[k]\bar H_\rho^H[k]+S I\right)^{-1},
+  \qquad \bar H_\rho[k]=\mathrm{diag}\bigl(\sqrt{\rho_u}\,\mathbf 1_{N_r}\bigr)\bar H[k].
+\]
+
+Die Spalten folgen der Nutzer-ID und darin der Empfangsantenne; Spalte $(u,r)$
+trägt den lokalen Stream $r$ von Nutzer $u$. Mit $N_r=1$ ist $S=U$ und die
+Rechnung identisch zur bisherigen.
+
+Der Plan sah zusätzlich einen Empfangskombinierer $G_u[k]$ aus den ersten $n_u$
+linken Singulärvektoren von $H_u[k]$ vor. Mit $n_u=N_r$ ist $G_u$ unitär. Für
+$D=\mathrm{blockdiag}(G_u^H)$ gilt bei ZF, RZF und MMSE gleichermaßen
+
+\[
+  \bar H^H D^H\left(D\bar H\bar H^H D^H+\alpha I\right)^{-1}
+  =\bar H^H\left(\bar H\bar H^H+\alpha I\right)^{-1}D^H ,
+\]
+
+der Precoder dreht also nur die Streams jedes Nutzers unitär, bei gleicher
+Norm. SINR je Stream und Rate sind gleich; der Kombinierer entfällt deshalb.
+ZF trennt auch die Streams eines Nutzers voneinander. Ein Nutzer gewinnt
+dadurch keinen SVD-Gewinn unter seinen eigenen Streams; Blockdiagonalisierung
+ist nicht modelliert.
+
+**Empfänger.** `DlMuMimoLinkModel` detektiert unverändert mit LMMSE über die
+$N_r$ Antennen des Nutzers; die Streams der anderen Nutzer gehen in die
+Störkovarianz ein, die SNR je Stream ist $\rho_u/\Vert W[k]\Vert_F^2$.
+Beispiel (Test `DlMuMimoZfRzfAnalyticalTest`): zwei Nutzer mit je zwei
+Antennen an vier AP-Antennen, $\bar H=I+cE_{02}$ mit $|c|=1$. Dann ist
+$\bar H^{-1}=I-cE_{02}$ und ZF liefert für jeden Stream
+$\mathrm{SINR}=\rho/\Vert\bar H^{-1}\Vert_F^2=\rho/5$ ohne
+Inter-User-Interferenz.
+
+**Scheduler und Ratenwahl.** `SionnaDlMuMimoScheduler` setzt im TxVector je
+Nutzer $N_\mathrm{SS}=N_r$ (Antennenzahl der Stations-PHY). Die
+`IDEAL_CSI`-Ratenwahl bildet die effektive SINR eines Nutzers über alle Töne
+und alle seiner Streams. Der SU-Fallback verwendet bei $N_r>1$ SVD mit dem NSS
+der PPDU, bei $N_r=1$ wie bisher MRT. Der Helper gibt der AP-PHY $U N_r$
+Streams, der Stations-PHY $N_r$.
+
+**Rückkanal.** Eine Station mit $N_r>1$ sendet ihre HE-SU-PPDUs ohne
+Precoding: Stream $s$ auf Port $s$, die übrigen Ports schweigen. Minstrel wählt
+$N_\mathrm{SS}\leq N_r$. Der Adapter verwendet dazu die ersten
+$N_\mathrm{SS}$ Spalten von $H_\mathrm{UL}[k]=H_\mathrm{DL}[k]^T$, die
+Sendeleistung teilt sich auf $N_\mathrm{SS}$ Streams auf.
+
+**Grenzen.** Komprimierte MU-Rückmeldung (Abschnitt 5.25) und Sounding
+(Abschnitt 5.26) beschreiben eine Empfangsantenne ($N_c=1$); der Helper lehnt
+beide bei $N_r>1$ ab. Die Korrelationsmetrik der adaptiven Gruppierung liest
+nur die erste Empfangsantenne jedes Nutzers. ns-3.40 bemisst die Zahl der
+HE-LTFs einer MU-PPDU nach dem größten NSS eines Nutzers statt nach $S$; das
+betrifft nur die Präambeldauer und galt schon vorher.
+
+**Monolith.** `staAntennaCount` (1–8 mit einer Station, 1–4 bei MU) setzt
+$N_r$ als $1\times N_r$-Zeile; `streams` muss gleich sein. Bei MU gilt
+`antennaCount` $\geq$ `sim_max_stas`$\cdot N_r$. Mit einer Station ist
+`streams` die NSS-Obergrenze der Ratenwahl, präkodiert wird mit SVD. Der
+Runner bietet `--test_scenario=2` (vier AP-Antennen, zwei Stationen mit je
+zwei Antennen), der Watchdog die Liste `STA_ANTENNAS` und Laufnamen
+`..._<n>STA<N_r>_...`.
 
 ## 6. High-Level-API
 
@@ -2907,14 +3005,14 @@ Verdrahtung (konstantes Spectrummodell vor dem Adapter) empfing die PHY in allen
 
 Datierte Läufe, Messwerte und Abnahmebelege stehen im
 [Entwicklungs- und Validierungsprotokoll](doc/mimo-entwicklung-und-validierung.md)
-(Abschnitte 7.1–7.30). Hier steht der dauerhaft gültige Prüfumfang.
+(Abschnitte 7.1–7.31). Hier steht der dauerhaft gültige Prüfumfang.
 
 | Suite oder Prüfung | Inhalt |
 | --- | --- |
-| `sionna` | Datenvertrag, Cache, Standard-Snapshotprovider, SU-Adapter, MMSE und Precoding; DL-MMSE-Precoder gegen RZF, ZF und Matched-Filter; zwei APs mit unabhängigen MU-Zuständen und Kanälen auf einem Kanal; echte HE-SU- und HE-DL-MU-Empfänge über `MultiModelSpectrumChannel` einschließlich korreliertem Fehlerfall und Mithörer |
+| `sionna` | Datenvertrag, Cache, Standard-Snapshotprovider, SU-Adapter, MMSE und Precoding; DL-MMSE-Precoder gegen RZF, ZF und Matched-Filter; ZF/MMSE mit zwei Streams je Nutzer und Helpergrenzen für Mehrantennen-Stationen; zwei APs mit unabhängigen MU-Zuständen und Kanälen auf einem Kanal; echte HE-SU- und HE-DL-MU-Empfänge über `MultiModelSpectrumChannel` einschließlich korreliertem Fehlerfall und Mithörer |
 | `dl-mu-mimo-ru` | DL-MU-Kern: RU-Gruppenleistung, relative Gewichte, Tonauswahl, Invarianz außerhalb der RU |
 | `he-dl-mu-spectrum-ru` | belegte RU-Töne, Präambelraster 312,5/78,125 kHz, Mithörer und fremder AP |
-| `dl-mu-mimo-runtime` | Laufzeit-CSI, feste und korrelationsbasierte Gruppen, ZF/RZF/MMSE, quantisierte MU-Rückmeldung, Negativfälle; Scheduler-TxVector mit LDPC bei 40/80/160 MHz, Ablehnung von BCC auf 484 Tönen, GI 1600/3200 ns mit `IDEAL_CSI`; TypeId, Attribute, Zähler und `Decision`-Trace des Schedulers; LDPC-Codierung nach `ResetTxVector()`; SU-Fallback-MRT mit gealterter CSI gleich $2\rho\cos^2(\pi f d)$; Sounding auf festem Kanal: Belegung innerhalb 1 % von $T_\mathrm{sound}/T_s$, jede HE-MU-PPDU mit der CSI vom Beginn des letzten Soundings |
+| `dl-mu-mimo-runtime` | Laufzeit-CSI, feste und korrelationsbasierte Gruppen, ZF/RZF/MMSE, quantisierte MU-Rückmeldung, Negativfälle; Scheduler-TxVector mit LDPC bei 40/80/160 MHz, Ablehnung von BCC auf 484 Tönen, GI 1600/3200 ns mit `IDEAL_CSI`; TypeId, Attribute, Zähler und `Decision`-Trace des Schedulers; LDPC-Codierung nach `ResetTxVector()`; SU-Fallback-MRT mit gealterter CSI gleich $2\rho\cos^2(\pi f d)$; Sounding auf festem Kanal: Belegung innerhalb 1 % von $T_\mathrm{sound}/T_s$, jede HE-MU-PPDU mit der CSI vom Beginn des letzten Soundings; zwei Stationen mit je zwei Antennen erhalten je $N_\mathrm{SS}=2$ |
 | `ul-mu-mimo`, `he-ul-mu-mimo-phy-adapter` | UL-ZF/MMSE-Kern, HE-TB-/Triggeradapter, fehlende und nicht gleichzeitige Nutzer |
 | `he-effective-sinr-mapping` | BER-Formen, Inverse, AWGN-Parität von 22 MCS-/Codierungspaaren, SU/MU-Anwendung |
 | `sionna-mimo-csi-feedback` | Givens-Feedback, Quantisierung, CSI-Zeitachse; HE-MU-Feedbacktöne, Berichtsgröße und bitgenaue Winkel gegen die NumPy-Referenz; Schätzung ohne Quantisierung gleich perfekter CSI, IUI fällt mit feinerem Codebook und dichterer Gruppierung, Delta-SNR-Rundung; $T_\mathrm{sound}$ gegen die Python-Referenz für 2/4/8 Stationen bei 20/40/80 MHz, Ablehnung eines Berichts über 5,5 ms |
@@ -2927,7 +3025,8 @@ Datierte Läufe, Messwerte und Abnahmebelege stehen im
 Die letzten dokumentierten Gesamtläufe stehen in den Protokollabschnitten 7.18
 (9. November 2026, sieben native Suites) und 7.19 (10. November 2026); der
 Phase-6-Prüfumfang lief zuletzt am 2. Dezember 2026 (Abschnitt 7.28); die
-Fälle der Teilphase 6.7 kamen am 3. Dezember 2026 hinzu (Abschnitt 7.30).
+Fälle der Teilphase 6.7 kamen am 3. Dezember 2026 hinzu (Abschnitt 7.30), die
+der Teilphase 6.9 am 8. Dezember 2026 (Abschnitt 7.31).
 
 ### 7.1 Konsistenzprüfung des MU-Beispiels
 
@@ -3057,8 +3156,9 @@ stehen im Protokoll, Abschnitt 7.20.
 
 **Downlink-MU-MIMO**
 
-- Eine Antenne und ein Stream je Station, Gruppen von 2 bis $N_\mathrm{tx}$
-  Nutzern, Vollband-RU; kein OFDMA mit MU-MIMO.
+- Alle Stationen haben dieselbe Antennenzahl $N_r\leq4$ und je Antenne einen
+  Stream (Abschnitt 5.27); Gruppen von 2 Nutzern bis $U N_r=N_\mathrm{tx}$,
+  Vollband-RU; kein OFDMA mit MU-MIMO, keine Blockdiagonalisierung.
 - MU-Rückmeldung `PERFECT_CHANNEL` oder `QUANTIZED_CHANNEL` (Abschnitt 5.25):
   eine Empfangsantenne, $N_g$ 4/16 nur bei 20/40/80 MHz, mittlere SNR
   unquantisiert, Feedbacktöne nicht gegen die IEEE-Tabelle geprüft.
@@ -3129,10 +3229,10 @@ PER-Konsistenzprüfung, Abschnitt 7.1), 6.2 (standardkonformer MU-TxVector),
 Ratenwahlklasse für SU und MU, Abschnitt 5.24), 6.5 (senderbezogener
 Adapterzustand, SU-Fallback mit CSI zu $t_\mathrm{csi}$), 6.6 (komprimierte
 MU-Rückmeldung, Abschnitt 5.25), 6.7 (Sounding-Sendezeit und CSI-Alter,
-Abschnitt 5.26) und 6.8 (SNR-gewichtetes MMSE, Abschnitt 5.14), dazu die
-Kernpatches für die HE-Empfängercodierung und die BSRP-Antwort (Abschnitt
-5.23). Offen sind Mehrantennen-Stationen mit mehreren Streams je Station
-(6.9), mehrere APs (6.10) und das Phasenbeispiel 6.11.
+Abschnitt 5.26), 6.8 (SNR-gewichtetes MMSE, Abschnitt 5.14) und 6.9
+(Mehrantennen-Stationen, Abschnitt 5.27), dazu die Kernpatches für die
+HE-Empfängercodierung und die BSRP-Antwort (Abschnitt 5.23). Offen sind
+mehrere APs (6.10) und das Phasenbeispiel 6.11.
 UL-MU im Simulationsablauf, strahlmusterabhängige Interferenz, koordinierte
 Multi-AP-Verfahren und EHT bleiben danach offen.
 
