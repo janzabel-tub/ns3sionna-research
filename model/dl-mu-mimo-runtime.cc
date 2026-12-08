@@ -290,6 +290,10 @@ ValidateSnapshot(const MultiUserChannelSnapshot& snapshot,
         {
             Reject("snapshot frequency or TX dimensions are inconsistent");
         }
+        if (schedulerUsers[index].nss != user.channel.GetNumRxAntennas())
+        {
+            Reject("TxVector NSS must equal the user's RX antennas (one stream per antenna)");
+        }
         if (!std::isfinite(user.widebandLossDb))
         {
             Reject("snapshot wideband loss must be finite");
