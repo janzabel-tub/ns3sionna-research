@@ -103,52 +103,40 @@ ValidatePrecoderSelection(const MultiUserChannelSnapshot& snapshot,
         Reject("ZF/RZF rank tolerance must be finite and in (0, 1)");
     }
 
-    const uint32_t numUsers = static_cast<uint32_t>(snapshot.users.size());
-    const uint32_t numTxAntennas = snapshot.users.front().channel.GetNumTxAntennas();
-    if (numUsers > numTxAntennas)
+    // One stream per user RX antenna (6.9): user u sends streams 0..N_r,u-1.
+    uint32_t numStreams = 0;
+    for (const auto& user : snapshot.users)
     {
-        Reject("the single-stream user group is overloaded");
+        numStreams += user.channel.GetNumRxAntennas();
+    }
+    if (numStreams > snapshot.users.front().channel.GetNumTxAntennas())
+    {
+        Reject("the user group has more streams (RX antennas) than TX antennas");
     }
 
-    std::map<uint32_t, uint32_t> requestsByUser;
+    std::map<uint32_t, std::set<uint32_t>> requestsByUser;
     for (const auto& mapping : streamMappings)
     {
-        if (mapping.userStream != 0)
+        if (!requestsByUser[mapping.userId].insert(mapping.userStream).second)
         {
-            Reject("ZF/RZF supports exactly user-local stream zero per user");
-        }
-        if (!requestsByUser.emplace(mapping.userId, 1).second)
-        {
-            Reject("ZF/RZF supports exactly one stream per user");
+            Reject("a ZF/RZF user stream is requested more than once");
         }
     }
     if (requestsByUser.size() != snapshot.users.size())
     {
-        Reject("ZF/RZF requires exactly one stream request for every snapshot user");
+        Reject("ZF/RZF requires stream requests for exactly the snapshot users");
     }
     for (const auto& user : snapshot.users)
     {
-        if (user.channel.GetNumRxAntennas() != 1)
-        {
-            Reject("ZF/RZF requires exactly one RX antenna per user in Phase 4.3");
-        }
-        if (requestsByUser.find(user.userId) == requestsByUser.end())
+        const auto found = requestsByUser.find(user.userId);
+        if (found == requestsByUser.end())
         {
             Reject("a snapshot user has no ZF/RZF stream request");
         }
-    }
-    for (const auto& request : requestsByUser)
-    {
-        const auto user = std::lower_bound(
-            snapshot.users.begin(),
-            snapshot.users.end(),
-            request.first,
-            [](const MultiUserChannel& candidate, uint32_t userId) {
-                return candidate.userId < userId;
-            });
-        if (user == snapshot.users.end() || user->userId != request.first)
+        if (found->second.size() != user.channel.GetNumRxAntennas() ||
+            *found->second.rbegin() != user.channel.GetNumRxAntennas() - 1)
         {
-            Reject("a ZF/RZF stream is mapped to a user absent from the snapshot");
+            Reject("ZF/RZF sends one stream per RX antenna: user-local streams 0..N_r-1");
         }
     }
 }
@@ -166,22 +154,28 @@ BuildInversePrecoder(const MultiUserChannelSnapshot& snapshot,
         Reject("RZF regularization alpha must be finite and positive");
     }
 
-    const uint32_t numUsers = static_cast<uint32_t>(snapshot.users.size());
+    // Validated: one mapping per user RX antenna, so S = Sum N_r,u.
+    const uint32_t numStreams = static_cast<uint32_t>(streamMappings.size());
     const uint32_t numSubcarriers =
         snapshot.users.front().channel.GetNumSubcarriers();
     const uint32_t numTxAntennas =
         snapshot.users.front().channel.GetNumTxAntennas();
     std::vector<std::complex<double>> coefficients(
-        static_cast<std::size_t>(numSubcarriers) * numTxAntennas * numUsers);
+        static_cast<std::size_t>(numSubcarriers) * numTxAntennas * numStreams);
 
     for (uint32_t sc = 0; sc < numSubcarriers; ++sc)
     {
-        Eigen::MatrixXcd stackedChannel(numUsers, numTxAntennas);
-        for (uint32_t user = 0; user < numUsers; ++user)
+        // Rows: every RX antenna of every user, in stable user order.
+        Eigen::MatrixXcd stackedChannel(numStreams, numTxAntennas);
+        uint32_t row = 0;
+        for (const auto& user : snapshot.users)
         {
-            for (uint32_t tx = 0; tx < numTxAntennas; ++tx)
+            for (uint32_t rx = 0; rx < user.channel.GetNumRxAntennas(); ++rx, ++row)
             {
-                stackedChannel(user, tx) = snapshot.users.at(user).channel.Get(sc, 0, tx);
+                for (uint32_t tx = 0; tx < numTxAntennas; ++tx)
+                {
+                    stackedChannel(row, tx) = user.channel.Get(sc, rx, tx);
+                }
             }
         }
 
@@ -210,15 +204,15 @@ BuildInversePrecoder(const MultiUserChannelSnapshot& snapshot,
                 ++numericalRank;
             }
         }
-        if (numericalRank < numUsers)
+        if (numericalRank < numStreams)
         {
             Reject("ZF/RZF user group on subcarrier " + std::to_string(sc) +
                    " has numerical rank " + std::to_string(numericalRank) +
-                   " but requires " + std::to_string(numUsers));
+                   " but requires " + std::to_string(numStreams));
         }
 
-        Eigen::VectorXd inverseFactors(numUsers);
-        for (uint32_t mode = 0; mode < numUsers; ++mode)
+        Eigen::VectorXd inverseFactors(numStreams);
+        for (uint32_t mode = 0; mode < numStreams; ++mode)
         {
             const double singularValue = singularValues(mode);
             const double denominator =
@@ -240,7 +234,7 @@ BuildInversePrecoder(const MultiUserChannelSnapshot& snapshot,
         {
             Reject("ZF/RZF produced an invalid unnormalized precoder");
         }
-        const double scale = std::sqrt(static_cast<double>(numUsers) / rawPower);
+        const double scale = std::sqrt(static_cast<double>(numStreams) / rawPower);
         if (!std::isfinite(scale) || scale <= 0.0)
         {
             Reject("ZF/RZF power normalization failed");
@@ -249,23 +243,26 @@ BuildInversePrecoder(const MultiUserChannelSnapshot& snapshot,
 
         for (uint32_t tx = 0; tx < numTxAntennas; ++tx)
         {
-            for (uint32_t user = 0; user < numUsers; ++user)
+            for (uint32_t column = 0; column < numStreams; ++column)
             {
                 const std::size_t index =
-                    (static_cast<std::size_t>(sc) * numTxAntennas + tx) * numUsers + user;
-                coefficients.at(index) = precoding(tx, user);
+                    (static_cast<std::size_t>(sc) * numTxAntennas + tx) * numStreams + column;
+                coefficients.at(index) = precoding(tx, column);
             }
         }
     }
 
     std::vector<DlMuMimoStreamMapping> stableMappings;
-    stableMappings.reserve(snapshot.users.size());
+    stableMappings.reserve(numStreams);
     for (const auto& user : snapshot.users)
     {
-        stableMappings.push_back({user.userId, 0});
+        for (uint32_t stream = 0; stream < user.channel.GetNumRxAntennas(); ++stream)
+        {
+            stableMappings.push_back({user.userId, stream});
+        }
     }
     return DlMuMimoPrecodingMatrix(
-        MimoPrecodingMatrix(numSubcarriers, numTxAntennas, numUsers, coefficients),
+        MimoPrecodingMatrix(numSubcarriers, numTxAntennas, numStreams, coefficients),
         stableMappings);
 }
 
@@ -364,7 +361,7 @@ DlMuMimoPrecodingMatrix::Mmse(
                                 streamMappings,
                                 rankTolerance,
                                 true,
-                                static_cast<double>(snapshot.users.size()));
+                                static_cast<double>(streamMappings.size()));
 }
 
 const MimoPrecodingMatrix&

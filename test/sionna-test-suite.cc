@@ -681,6 +681,43 @@ class SionnaMimoHelperInvalidConfigurationTest : public TestCase
         configuration.mode = SionnaMimoMode::MU_MIMO;
         expectRejected(configuration, "an incomplete MU-MIMO configuration was accepted");
 
+        // 6.9: MU with 2-antenna STAs, one stream per STA antenna.
+        SionnaMimoConfiguration multiRx;
+        multiRx.mode = SionnaMimoMode::MU_MIMO;
+        multiRx.txArray.numColumns = multiRx.numTxAntennas = 4;
+        multiRx.rxArray.numColumns = multiRx.numRxAntennas = multiRx.maxNss = 2;
+        DlMuMimoRuntimeConfiguration multiRxRuntime;
+        multiRxRuntime.groupingMode = DlMuMimoGroupingMode::FIXED;
+        multiRxRuntime.requestedUserIds = {1, 2};
+        multiRxRuntime.precoder = DlMuMimoRuntimePrecoder::ZERO_FORCING;
+        multiRx.dlMu = multiRxRuntime;
+        bool multiRxAccepted = true;
+        try
+        {
+            SionnaMimoHelper::Validate(multiRx);
+        }
+        catch (const std::invalid_argument&)
+        {
+            multiRxAccepted = false;
+        }
+        NS_TEST_ASSERT_MSG_EQ(multiRxAccepted, true, "two 2-antenna MU users on 4 AP antennas were refused");
+        configuration = multiRx;
+        configuration.dlMu->requestedUserIds = {1, 2, 3};
+        expectRejected(configuration, "six MU streams on four AP antennas were accepted");
+        configuration = multiRx;
+        configuration.maxNss = 1;
+        expectRejected(configuration, "fewer MU streams than STA antennas were accepted");
+        configuration = multiRx;
+        configuration.txArray.numColumns = configuration.numTxAntennas = 8;
+        configuration.rxArray.numColumns = configuration.numRxAntennas = configuration.maxNss = 5;
+        expectRejected(configuration, "five streams per MU user were accepted (802.11ax: four)");
+        configuration = multiRx;
+        configuration.dlMu->feedback = DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL;
+        expectRejected(configuration, "compressed MU feedback with 2-antenna STAs was accepted");
+        configuration = multiRx;
+        configuration.dlMu->soundingInterval = MilliSeconds(10);
+        expectRejected(configuration, "MU sounding with 2-antenna STAs was accepted");
+
         configuration = {};
         configuration.receiverType = SionnaMimoReceiverType::ZERO_FORCING;
         expectRejected(configuration, "An unimplemented receiver was accepted");
@@ -4469,6 +4506,47 @@ class DlMuMimoZfRzfAnalyticalTest : public TestCase
             SuMimoLinkModel::Calculate(sisoChannel, 4.0).GetSinrLinear(0, 0),
             1e-10,
             "RZF did not preserve the normalized 1x1 result");
+
+        // 6.9: two 2-antenna users on 4 TX antennas, one stream per RX antenna.
+        // Stacked H = I + c E_02 has H^-1 = I - c E_02, so ZF gives every stream
+        // SINR = rho / ||H^-1||_F^2 = rho / (4 + |c|^2) and no inter-user interference.
+        const std::complex<double> c{0.6, 0.8};
+        MimoChannelMatrix twoRx3(1, 2, 4);
+        twoRx3.Set(0, 0, 0, {1.0, 0.0});
+        twoRx3.Set(0, 0, 2, c); // couples user 3's first antenna to user 9's stream
+        twoRx3.Set(0, 1, 1, {1.0, 0.0});
+        MimoChannelMatrix twoRx9(1, 2, 4);
+        twoRx9.Set(0, 0, 2, {1.0, 0.0});
+        twoRx9.Set(0, 1, 3, {1.0, 0.0});
+        const auto twoRxSnapshot = MakeDlMuSnapshot({{3, twoRx3}, {9, twoRx9}});
+        const std::vector<DlMuMimoStreamMapping> twoRxMappings{{3, 0}, {3, 1}, {9, 0}, {9, 1}};
+        const double twoRxRho = 20.0;
+        const auto twoRxZf = DlMuMimoPrecodingMatrix::ZeroForcing(twoRxSnapshot, twoRxMappings);
+        const auto twoRxLink = DlMuMimoLinkModel::Calculate(twoRxSnapshot, twoRxZf,
+                                                            {{3, twoRxRho}, {9, twoRxRho}});
+        for (const uint32_t userId : {3u, 9u})
+        {
+            const auto& user = twoRxLink.GetUserById(userId);
+            NS_TEST_ASSERT_MSG_EQ(user.GetNumStreams(), 2, "a 2-antenna user did not get two streams");
+            for (uint32_t stream = 0; stream < 2; ++stream)
+            {
+                NS_TEST_ASSERT_MSG_EQ_TOL(user.GetSinrLinear(0, stream), twoRxRho / 5.0, 1e-9 * twoRxRho,
+                                          "multi-stream ZF SINR differs from rho/||H^-1||_F^2");
+                NS_TEST_ASSERT_MSG_LT(user.GetInterUserInterferencePower(0, stream), 1e-10,
+                                      "multi-stream ZF left inter-user interference");
+            }
+        }
+        // MMSE with equal SNR is RZF with alpha = S/rho, S = 4 streams (not U = 2 users).
+        const auto twoRxMmse = DlMuMimoPrecodingMatrix::Mmse(twoRxSnapshot, twoRxMappings,
+                                                             {{3, twoRxRho}, {9, twoRxRho}});
+        const auto twoRxRzf =
+            DlMuMimoPrecodingMatrix::RegularizedZeroForcing(twoRxSnapshot, twoRxMappings, 4.0 / twoRxRho);
+        for (std::size_t i = 0; i < twoRxRzf.GetPrecodingMatrix().GetCoefficients().size(); ++i)
+        {
+            NS_TEST_ASSERT_MSG_EQ_TOL(std::abs(twoRxMmse.GetPrecodingMatrix().GetCoefficients()[i] -
+                                               twoRxRzf.GetPrecodingMatrix().GetCoefficients()[i]),
+                                      0.0, 1e-12, "multi-stream MMSE is not RZF with alpha = S/rho");
+        }
     }
 };
 
@@ -4608,7 +4686,7 @@ class DlMuMimoZfRzfRejectionTest : public TestCase
                     unsupportedReceiver,
                     {{3, 0}});
             },
-            "A multi-antenna receiver was accepted without a joint transceiver contract");
+            "A multi-antenna receiver was accepted with fewer streams than RX antennas");
 
         MimoChannelMatrix poorUser3(1, 1, 2);
         poorUser3.Set(0, 0, 0, {1.0, 0.0});

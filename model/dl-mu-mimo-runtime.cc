@@ -231,10 +231,6 @@ GetSchedulerUsers(const MultiUserScheduler::DlMuInfo& schedulerInfo,
         {
             Reject("bindings must match non-null scheduler TxVector and PSDU entries");
         }
-        if (txUser->second.nss != 1)
-        {
-            Reject("Phase 4.5 ZF/RZF supports exactly one stream per user");
-        }
         users.push_back(
             {binding.userId, binding.staId, txUser->second.ru, txUser->second.nss});
     }
@@ -290,10 +286,9 @@ ValidateSnapshot(const MultiUserChannelSnapshot& snapshot,
             Reject("snapshot endpoints, direction, or per-user timestamp are inconsistent");
         }
         if (user.channel.GetNumSubcarriers() != numSubcarriers ||
-            user.channel.GetNumTxAntennas() != numTxAntennas ||
-            user.channel.GetNumRxAntennas() != 1 || user.frequencies != frequencies)
+            user.channel.GetNumTxAntennas() != numTxAntennas || user.frequencies != frequencies)
         {
-            Reject("snapshot frequency, TX, or Phase-4.3 RX dimensions are inconsistent");
+            Reject("snapshot frequency or TX dimensions are inconsistent");
         }
         if (!std::isfinite(user.widebandLossDb))
         {
@@ -341,7 +336,10 @@ SelectPrecoder(const MultiUserChannelSnapshot& snapshot,
     mappings.reserve(snapshot.users.size());
     for (const auto& user : snapshot.users)
     {
-        mappings.push_back({user.userId, 0});
+        for (uint32_t stream = 0; stream < user.channel.GetNumRxAntennas(); ++stream)
+        {
+            mappings.push_back({user.userId, stream}); // one stream per RX antenna
+        }
     }
     return TranslateInvalidArgument([&]() {
         if (configuration.precoder == DlMuMimoRuntimePrecoder::FIXED)
@@ -392,6 +390,7 @@ CalculateCorrelationMetric(const MultiUserChannelSnapshot& snapshot)
             {
                 for (uint32_t tx = 0; tx < lhs.GetNumTxAntennas(); ++tx)
                 {
+                    // shortcut: first RX antenna only; use all rows if multi-antenna grouping matters.
                     const auto lhsValue = lhs.Get(subcarrier, 0, tx);
                     const auto rhsValue = rhs.Get(subcarrier, 0, tx);
                     innerProduct += lhsValue * std::conj(rhsValue);

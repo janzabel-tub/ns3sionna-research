@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # --test_scenario=1 (default): one 4-antenna AP, four 1-antenna STAs.
-# --test_scenario=2: one 4-antenna AP, two 2-antenna STAs; currently unsupported.
+# --test_scenario=2: one 4-antenna AP, two 2-antenna STAs (two streams each).
 # Also accepts the environment variable test_scenario=1 or 2.
 # Four-user MU TCP monolith. Supervision/retries match watchdog-mimo.sh;
 # arguments, output ownership and timing follow performance-sionna-mimo-monolith.sh.
@@ -145,8 +145,8 @@ for option in "$@"; do
 done
 set -- "${forwarded[@]}"
 case "$test_scenario" in
-    1) ;;
-    2) echo '[runner] scenario 2 requires extending the MU helper/scheduler for two antennas and streams per STA.' >&2; exit 2 ;;
+    1) scenario=() ;;
+    2) scenario=("--sim_min_stas=2" "--sim_max_stas=2" "--staAntennaCount=2" "--streams=2") ;;
     *) echo '[runner] test_scenario must be 1 or 2' >&2; exit 2 ;;
 esac
 [[ $MAX_RETRIES =~ ^[0-9]+$ ]] || { echo 'MAX_RETRIES must be a non-negative integer' >&2; exit 2; }
@@ -179,7 +179,7 @@ args=(
 if [[ -n $RZF_ALPHA ]]; then args+=("--rzfAlpha=$RZF_ALPHA"); fi
 if [[ -n $AP_POSITION ]]; then args+=("--apPosition=$AP_POSITION"); fi
 if [[ -n $STA_POSITIONS ]]; then args+=("--staPositions=$STA_POSITIONS"); fi
-args+=("$@" "--outputDirectory=$run_dir")
+args+=("${scenario[@]}" "$@" "--outputDirectory=$run_dir")
 command=(./ns3 run --no-build ns3sionna-performance-sionna-mumimo-monolith -- "${args[@]}")
 if [[ ! $RUN_TIMEOUT_SECONDS =~ ^0+$ ]]; then
     command=(timeout --signal=TERM --kill-after=5 "$RUN_TIMEOUT_SECONDS" "${command[@]}")

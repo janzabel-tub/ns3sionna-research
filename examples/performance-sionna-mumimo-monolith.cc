@@ -83,7 +83,7 @@ struct Options
     std::string tcpVariant{"ns3::TcpCubic"};
     std::string apPosition;
     std::string staPositions;
-    uint32_t antennaCount{4}, arrayRows{1}, streams{1};
+    uint32_t antennaCount{4}, arrayRows{1}, streams{1}, staAntennaCount{1};
     uint32_t channelWidthMhz{20}, channelNumber{0}, run{1};
     double antennaSpacingLambda{0.5}, noiseFigureDb{7};
     double simulationTimeSeconds{10}, trafficStartSeconds{1}, reportIntervalMs{100};
@@ -226,14 +226,16 @@ InstallSingleUserMrt(WifiConstPsduMap psdus, WifiTxVector tx, double)
                               g_singleUserSta->GetNode()->GetId(),
                               MultiUserChannelDirection::DOWNLINK,
                               now,
-                              {1, 1, g_options.antennaSpacingLambda,
+                              {1, g_options.staAntennaCount, g_options.antennaSpacingLambda,
                                g_options.antennaSpacingLambda, "dipole", "V"},
                               frequencies,
                               g_singleUserCache->GetPropagationLoss(apMobility, staMobility),
                               channel});
     g_singleUserSpectrumModel->SetDownlinkTransmissionSnapshot(snapshot);
+    // Several STA antennas: SVD with the PPDU's NSS, as the MU scheduler's SU fallback.
     g_singleUserSpectrumModel->SetPrecodingMatrix(
-        MimoPrecodingMatrix::MaximumRatioTransmission(channel));
+        g_options.staAntennaCount > 1 ? SionnaIdealRateWifiManager::SvdPrecoder(channel, tx.GetNss())
+                                      : MimoPrecodingMatrix::MaximumRatioTransmission(channel));
 }
 
 std::set<uint32_t> g_staNodeIds;
@@ -875,22 +877,27 @@ RunSimulation(  const std::string environment,
     mimo.effectiveSinrModel = SionnaMimoEffectiveSinrModel::MEAN_UNCODED_BER;
     mimo.txArray.numRows = g_options.arrayRows;
     mimo.txArray.numColumns = g_options.antennaCount / g_options.arrayRows;
-    mimo.rxArray.numRows = mimo.rxArray.numColumns = 1;
+    mimo.rxArray.numRows = 1;
+    mimo.rxArray.numColumns = g_options.staAntennaCount; // one RX array for every STA
     mimo.txArray.horizontalSpacing = mimo.rxArray.horizontalSpacing = g_options.antennaSpacingLambda;
     mimo.txArray.verticalSpacing = mimo.rxArray.verticalSpacing = g_options.antennaSpacingLambda;
     mimo.numTxAntennas = g_options.antennaCount;
-    mimo.numRxAntennas = mimo.maxNss = 1;
+    mimo.numRxAntennas = g_options.staAntennaCount;
+    // MU: one stream per STA antenna; SU: rate control picks NSS up to this ceiling.
+    mimo.maxNss = numStas > 1 ? g_options.staAntennaCount
+                              : std::min(g_options.antennaCount, g_options.staAntennaCount);
     mimo.receiverNoiseFigureDb = g_options.noiseFigureDb;
     if (numStas == 1 && !siso)
     {
-        // Dimension-valid bootstrap; replaced by current-CSI MRT before each
-        // HE-SU transmission. The STA remains a single-antenna receiver.
+        // Dimension-valid bootstrap; replaced by current-CSI MRT/SVD before each
+        // HE-SU transmission. Its stream count is the NSS ceiling (helper contract).
         const auto bins = getFFTSize(WIFI_STANDARD_80211ax, channel_width) *
                           SionnaHelper::GUARD_MULTIPLIER;
-        std::vector<std::complex<double>> bootstrap(g_options.antennaCount);
-        bootstrap.front() = 1.0;
+        std::vector<std::complex<double>> bootstrap(g_options.antennaCount * mimo.maxNss);
+        for (uint32_t s = 0; s < mimo.maxNss; ++s)
+            bootstrap[s * mimo.maxNss + s] = 1.0;
         mimo.precodingMatrix = MimoPrecodingMatrix::FrequencyFlat(
-            bins, g_options.antennaCount, 1, bootstrap);
+            bins, g_options.antennaCount, mimo.maxNss, bootstrap);
     }
     else if (numStas > 1)
     {
@@ -1201,6 +1208,8 @@ RunSimulation(  const std::string environment,
                                            station->second->GetPhy()};
             },
             siso ? SionnaSuPrecoderFunction(&SionnaIdealRateWifiManager::OpenLoopPrecoder)
+            : g_options.staAntennaCount > 1
+                 ? SionnaSuPrecoderFunction(&SionnaIdealRateWifiManager::SvdPrecoder)
                  : SionnaSuPrecoderFunction(&SionnaIdealRateWifiManager::MrtPrecoder));
     }
     if (numStas == 1 && !siso)
@@ -1339,7 +1348,7 @@ RunSimulation(  const std::string environment,
     config << std::setprecision(17)
            << "environment=" << environment << "\nserverUrl=" << g_options.serverUrl
            << "\nnumStas=" << numStas << "\napAntennas=" << g_options.antennaCount
-           << "\nstaAntennas=1\nuserIds=1.." << numStas
+           << "\nstaAntennas=" << g_options.staAntennaCount << "\nuserIds=1.." << numStas
            << "\nstreams=" << g_options.streams << "\nprecoding=" << g_options.precoding
            << "\nmuGrouping=" << g_options.muGrouping << "\nmuRateControl=" << g_options.muRateControl
            << "\nmuRateAssumption=" << (g_options.muRateControl == "ideal-csi"
@@ -1349,10 +1358,12 @@ RunSimulation(  const std::string environment,
            << "\neffectiveSinrModel=MEAN_UNCODED_BER\nreceiver=LINEAR_MMSE"
            << "\nnormalization=UNIT_AVERAGE_PAIR_POWER\nrateAdaptation=" << rate_adaptation
            << "\nmcs=" << (rate_adaptation == "fixed" ? std::to_string(mcs) : "adaptive")
-           << "\napSuRateControl=" << (rate_adaptation == "ideal" ? (siso ? "SionnaIdealRateWifiManager (SISO, ideal CSI)" : "SionnaIdealRateWifiManager (MRT, ideal CSI)")
+           << "\napSuRateControl=" << (rate_adaptation == "ideal" ? (siso ? "SionnaIdealRateWifiManager (SISO, ideal CSI)" : g_options.staAntennaCount > 1
+               ? "SionnaIdealRateWifiManager (SVD, ideal CSI)" : "SionnaIdealRateWifiManager (MRT, ideal CSI)")
                : rate_adaptation == "fixed" ? "ConstantRateWifiManager" : "MinstrelHtWifiManager")
            << "\nstreamsMeaning="
-           << (numStas == 1 ? (siso ? "SISO baseline, one AP antenna" : "single-user MRT baseline") : g_options.muGrouping == "adaptive"
+           << (numStas == 1 ? (siso ? "SISO baseline, one AP antenna" : g_options.staAntennaCount > 1
+               ? "single-user SVD; NSS from rate control" : "single-user MRT baseline") : g_options.muGrouping == "adaptive"
                ? "one per STA; actual eligible group of 2..N on full-band RU" : "one per STA; strict configured group on full-band RU")
            << "\nrzfAlpha=" << g_options.rzfAlpha
            << "\nmuFeedback=" << g_options.muFeedback << "\nfeedbackNg=" << g_options.feedbackNg
@@ -1366,7 +1377,8 @@ RunSimulation(  const std::string environment,
                ? "BCC; MU refused above 242 tones (bcc_ru_not_allowed)" : "BCC")
            << "\nmaxHeMcs=" << (g_options.ldpc ? 11 : 9) << "\nmuGuardIntervalNs=800"
            << "\nreversePath=" << g_options.reversePath
-           << "\nstaDataMode=" << (reciprocalHe ? "MinstrelHt HE MCS 0--9 NSS 1" : "OfdmRate24Mbps")
+           << "\nstaDataMode=" << (!reciprocalHe ? "OfdmRate24Mbps" : g_options.staAntennaCount > 1
+               ? "MinstrelHt HE MCS 0--9, open loop on the first NSS STA ports" : "MinstrelHt HE MCS 0--9 NSS 1")
            << "\nstaUplinkModel=" << (reciprocalHe
                ? "ideal reciprocity H_UL=transpose(H_DL); full AP RX array; scalar STA overhearing"
                : "legacy first antenna pair")
@@ -1506,10 +1518,12 @@ main(int argc, char* argv[])
     cmd.AddValue("run", "ns-3 RNG run number", g_options.run);
     cmd.AddValue("txPower", "Total transmit power per device in dBm", TX_POWER_DBM);
     cmd.AddValue("txPowerDbm", "Alias for txPower", TX_POWER_DBM);
-    cmd.AddValue("antennaCount", "AP antenna ports, 1--8 (1 only with one STA; each STA has one)", g_options.antennaCount);
+    cmd.AddValue("antennaCount", "AP antenna ports, 1--8 (1 only with one one-antenna STA)", g_options.antennaCount);
+    cmd.AddValue("staAntennaCount", "Antennas per STA (one 1xN row, same for all STAs): 1--8 with one STA, "
+                 "1--4 with MU (one stream per STA antenna)", g_options.staAntennaCount);
     cmd.AddValue("arrayRows", "Array rows; must divide antennaCount", g_options.arrayRows);
     cmd.AddValue("antennaSpacingLambda", "Array spacing in wavelengths", g_options.antennaSpacingLambda);
-    cmd.AddValue("streams", "Streams per STA; must be 1", g_options.streams);
+    cmd.AddValue("streams", "Streams per MU STA; must equal staAntennaCount", g_options.streams);
     addString("precoding", "zf, rzf or mmse (SNR-aware); ideal current CSI, common total AP power", g_options.precoding);
     addString("muGrouping", "adaptive eligible groups or fixed configured group", g_options.muGrouping);
     addString("muRateControl", "ideal-csi MU rates or station-manager legacy rates", g_options.muRateControl);
@@ -1583,11 +1597,20 @@ main(int argc, char* argv[])
             g_options.channelNumber = WifiPhyOperatingChannel::GetDefaultChannelNumber(
                 g_options.channelWidthMhz, WIFI_STANDARD_80211ax, WIFI_PHY_BAND_5GHZ);
         Require(g_options.antennaCount >= 1 && g_options.antennaCount <= 8 &&
-                    g_options.streams == 1 && g_options.arrayRows > 0 &&
-                    g_options.antennaCount % g_options.arrayRows == 0 &&
-                    maxStas <= g_options.antennaCount,
-                "require 1--8 AP antennas, at least one per STA (antennaCount >= sim_max_stas), "
-                "streams=1, and arrayRows dividing antennaCount");
+                    g_options.arrayRows > 0 && g_options.antennaCount % g_options.arrayRows == 0 &&
+                    (maxStas == 1 ? g_options.staAntennaCount == 1 || g_options.antennaCount >= 2
+                                  : maxStas * g_options.staAntennaCount <= g_options.antennaCount),
+                "require 1--8 AP antennas, arrayRows dividing antennaCount, MU: one AP antenna per "
+                "STA antenna (antennaCount >= sim_max_stas * staAntennaCount), one STA with "
+                "staAntennaCount > 1: antennaCount >= 2");
+        Require(g_options.staAntennaCount >= 1 && g_options.staAntennaCount <= 8 &&
+                    g_options.streams == g_options.staAntennaCount &&
+                    (maxStas == 1 || g_options.staAntennaCount <= 4) &&
+                    (g_options.staAntennaCount == 1 ||
+                     (g_options.muFeedback == "perfect" && g_options.soundingIntervalMs == 0)),
+                "staAntennaCount must be 1--8 (MU: 1--4 streams per user) and equal streams; "
+                "staAntennaCount > 1 needs muFeedback=perfect and soundingIntervalMs=0 "
+                "(the HE feedback report covers one STA antenna)");
         Require(g_options.precoding == "zf" || g_options.precoding == "rzf" || g_options.precoding == "mmse",
                 "precoding must be zf, rzf or mmse");
         Require(g_options.precoding != "rzf" ||

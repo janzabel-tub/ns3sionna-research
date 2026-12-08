@@ -52,7 +52,8 @@ TX_POWERS=(20 30)               # total transmit power per device, dBm
 SPEEDS=(0)                      # STA random-walk speed, m/s; 0 = static
 COHERENCE_TIMES=(0)             # Sionna cache coherence time, ms; 0 = dynamic
 AP_ANTENNAS=(1 2 3 4 5 6 7 8)   # 1 = SISO; 1 STA: MRT; 2+ STAs: MU ZF/RZF
-NUM_STAS=(1)                    # one-antenna STAs, 1..8; needs AP antennas >= STAs
+NUM_STAS=(1)                    # 1..8; MU needs AP antennas >= STAs x STA antennas
+STA_ANTENNAS=(1)                # antennas per STA (1xN row); 1 STA: 1..8 (SVD), MU: 1..4, one stream each
 SEEDS=(1)                       # shared ns-3/Sionna seed
 # Station sweep (replaces performance-sionna-mumimo-sta-sweep.sh): the arc
 # placement with AP_ANTENNAS=(8) NUM_STAS=(1 2 3 4 5 6 7 8); ARRAY_ROWS=2 gives
@@ -137,7 +138,7 @@ while (($#)); do
         --output-dir) (($# > 1)) || die "--output-dir needs a directory"; OUTPUT_BASE=$2; shift 2 ;;
         --output-dir=*) OUTPUT_BASE=${1#*=}; shift ;;
         --outputDirectory=*) die "use --output-dir; each run's directory is set by the watchdog" ;;
-        --sim_min_stas=*|--sim_max_stas=*|--antennaCount=*|--txPower=*|--seed=*|--environment=*)
+        --sim_min_stas=*|--sim_max_stas=*|--antennaCount=*|--staAntennaCount=*|--streams=*|--txPower=*|--seed=*|--environment=*)
             die "$1 is a sweep dimension; edit its list in the SWEEP block" ;;
         --*=*) EXTRA+=("$1"); shift ;;
         *) die "unknown argument '$1' (see --help)" ;;
@@ -147,7 +148,7 @@ done
 [[ $OUTPUT_BASE == /* ]] || OUTPUT_BASE="$PWD/$OUTPUT_BASE"
 
 # ── Plan every run first, so bad settings fail before anything starts ─────────
-RUNS=()  # name|scene|placement|label|ap|sta|rate|power|speed|ct|antennas|stas|seed
+RUNS=()  # name|scene|placement|label|ap|sta|rate|power|speed|ct|antennas|stas|sa|seed
 p=0
 for placement in "${PLACEMENTS[@]}"; do
     p=$((p + 1))
@@ -165,8 +166,10 @@ for placement in "${PLACEMENTS[@]}"; do
     [[ $antennas =~ ^[1-8]$ ]] || die "AP_ANTENNAS accepts 1..8, got '$antennas'"
     for stas in "${NUM_STAS[@]}"; do
     [[ $stas =~ ^[1-8]$ ]] || die "NUM_STAS accepts 1..8, got '$stas'"
-    if ((stas > antennas)); then
-        say "skip $stas STAs with $antennas AP antennas: MU needs one AP antenna per STA"
+    for sa in "${STA_ANTENNAS[@]}"; do
+    [[ $sa =~ ^[1-8]$ ]] || die "STA_ANTENNAS accepts 1..8, got '$sa'"
+    if ((stas > 1 && (stas * sa > antennas || sa > 4))) || ((sa > 1 && antennas < 2)); then
+        say "skip $stas STAs x $sa antennas with $antennas AP antennas: MU needs one AP antenna per STA antenna (at most 4 per STA), a multi-antenna STA two AP antennas"
         continue
     fi
     sta_now=$sta
@@ -187,9 +190,9 @@ for placement in "${PLACEMENTS[@]}"; do
         fi
     fi
     for seed in "${SEEDS[@]}"; do
-        name="${scene}-p${p}_${rate}_${power}dBm_${speed}mps_ct${ct}ms_1AP${antennas}_${stas}STA1_s${seed}"
-        RUNS+=("$name|$scene|$p|$label|$ap|$sta_now|$rate|$power|$speed|$ct|$antennas|$stas|$seed")
-    done; done; done; done; done; done; done
+        name="${scene}-p${p}_${rate}_${power}dBm_${speed}mps_ct${ct}ms_1AP${antennas}_${stas}STA${sa}_s${seed}"
+        RUNS+=("$name|$scene|$p|$label|$ap|$sta_now|$rate|$power|$speed|$ct|$antennas|$stas|$sa|$seed")
+    done; done; done; done; done; done; done; done
 done
 ((${#RUNS[@]})) || die "no runs planned; check the SWEEP lists"
 
@@ -203,12 +206,13 @@ runner_env() {  # environment of one run, from its RUNS entry
          COHERENCE_TIME="$ct" SEED="$seed" OUTPUT_DIR="$OUTPUT_BASE/$name"
 }
 runner_args() {
-    echo --sim_min_stas="$stas" --sim_max_stas="$stas" --antennaCount="$antennas" --streams=1
+    echo --sim_min_stas="$stas" --sim_max_stas="$stas" --antennaCount="$antennas" \
+         --staAntennaCount="$sa" --streams="$sa"
 }
 
 if [[ $DRY_RUN == true ]]; then
     for run in "${RUNS[@]}"; do
-        IFS='|' read -r name scene p label ap sta rate power speed ct antennas stas seed <<< "$run"
+        IFS='|' read -r name scene p label ap sta rate power speed ct antennas stas sa seed <<< "$run"
         printf '%s (%s)\n  ' "$name" "${label:-no label}"
         # shellcheck disable=SC2046
         env $(runner_env) bash "$RUNNER" --dry-run $(runner_args) "${EXTRA[@]}" | tail -n 1
@@ -337,7 +341,7 @@ total=${#RUNS[@]}
 index=0
 for run in "${RUNS[@]}"; do
     index=$((index + 1))
-    IFS='|' read -r name scene p label ap sta rate power speed ct antennas stas seed <<< "$run"
+    IFS='|' read -r name scene p label ap sta rate power speed ct antennas stas sa seed <<< "$run"
     run_dir="$OUTPUT_BASE/$name"
     if [[ -f $(done_marker "$name" "$stas") ]]; then
         say "[$index/$total] done already: $name"
@@ -372,13 +376,13 @@ for run in "${RUNS[@]}"; do
             printf '%s\n' "name=$name" "scenario=$scene" "placement=p$p" "label=$label" \
                 "ap_position=$ap" "sta_positions=$sta" "rate_control=$rate" "tx_power_dbm=$power" \
                 "speed_mps=$speed" "coherence_ms=$ct" "aps=1" "ap_antennas=$antennas" \
-                "stas=$stas" "sta_antennas=1" "seed=$seed" "transport=$TRANSPORT" \
+                "stas=$stas" "sta_antennas=$sa" "seed=$seed" "transport=$TRANSPORT" \
                 "data_rate_mbps=$DATA_RATE" "channel_width_mhz=$CHANNEL_WIDTH_MHZ" \
                 "simulation_time_s=$SIMULATION_TIME_SECONDS" "extra_flags=${EXTRA[*]}" \
                 > "$run_dir/metadata.txt"
-            printf '%s,%s,p%s,%s,"%s","%s",%s,%s,%s,%s,1,%s,%s,1,%s,%s,%s,%s,%s,"%s"\n' \
+            printf '%s,%s,p%s,%s,"%s","%s",%s,%s,%s,%s,1,%s,%s,%s,%s,%s,%s,%s,%s,"%s"\n' \
                 "$name" "$scene" "$p" "$label" "$ap" "$sta" "$rate" "$power" "$speed" "$ct" \
-                "$antennas" "$stas" "$seed" "$TRANSPORT" "$DATA_RATE" "$CHANNEL_WIDTH_MHZ" \
+                "$antennas" "$stas" "$sa" "$seed" "$TRANSPORT" "$DATA_RATE" "$CHANNEL_WIDTH_MHZ" \
                 "$SIMULATION_TIME_SECONDS" "${EXTRA[*]}" >> "$CSV"
             break
         fi

@@ -743,23 +743,32 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
         }
     };
 
+    // rx > 1 (6.9): user id sees AP antennas (id-1)*rx .. id*rx-1 one-to-one.
     static MultiUserChannelSnapshot Snapshot(Time t, uint32_t grid, uint32_t apNodeId,
-                                             const std::vector<uint32_t>& staNodeIds)
+                                             const std::vector<uint32_t>& staNodeIds,
+                                             uint32_t rx = 1)
     {
         MultiUserChannelSnapshot snapshot{t, MultiUserChannelDirection::DOWNLINK, {}};
         for (uint32_t id = 1; id <= 2; ++id)
         {
-            MimoChannelMatrix channel(grid, 1, 2);
+            MimoChannelMatrix channel(grid, rx, 2 * rx);
             std::vector<int> frequencies(grid);
             for (uint32_t k = 0; k < grid; ++k)
             {
-                channel.Set(k, 0, 0, {1.0, 0.0});
-                channel.Set(k, 0, 1, {id == 1 ? 1.0 : -1.0, 0.0});
+                if (rx == 1)
+                {
+                    channel.Set(k, 0, 0, {1.0, 0.0});
+                    channel.Set(k, 0, 1, {id == 1 ? 1.0 : -1.0, 0.0});
+                }
+                for (uint32_t r = 0; rx > 1 && r < rx; ++r)
+                {
+                    channel.Set(k, r, (id - 1) * rx + r, {1.0, 0.0});
+                }
                 frequencies[k] = k;
             }
             snapshot.users.push_back({id, apNodeId, staNodeIds.at(id - 1),
                                       MultiUserChannelDirection::DOWNLINK, t,
-                                      {1, 1, 0.5, 0.5, "iso", "V"}, std::move(frequencies),
+                                      {1, rx, 0.5, 0.5, "iso", "V"}, std::move(frequencies),
                                       60.0, std::move(channel)});
         }
         return snapshot;
@@ -772,7 +781,7 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
         Simulator::Schedule(MicroSeconds(100), &SendBurst, ap, first, second);
     }
 
-    Observation Run(uint16_t width, bool ldpc, uint16_t guardIntervalNs)
+    Observation Run(uint16_t width, bool ldpc, uint16_t guardIntervalNs, uint32_t rx = 1)
     {
         RngSeedManager::SetSeed(1);
         RngSeedManager::SetRun(1);
@@ -798,20 +807,23 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
         channel->AddPropagationLossModel(loss);
         channel->SetPropagationDelayModel(CreateObject<ConstantSpeedPropagationDelayModel>());
         auto model = CreateObject<SionnaSpectrumPropagationLossModel>();
-        const auto initial = Snapshot(Seconds(0), grid, apId, staIds);
+        const auto initial = Snapshot(Seconds(0), grid, apId, staIds, rx);
         model->SetFixedChannelMatrix(initial.users.front().channel, 60.0);
         model->SetPrecodingMatrix(
-            MimoPrecodingMatrix::MaximumRatioTransmission(initial.users.front().channel));
+            rx == 1 ? MimoPrecodingMatrix::MaximumRatioTransmission(initial.users.front().channel)
+                    : MimoPrecodingMatrix::SingularValueDecomposition(initial.users.front().channel,
+                                                                      1, MimoSvdPrecodingOptions{})
+                          .GetPrecodingMatrix());
         channel->AddSpectrumPropagationLossModel(model);
 
         SionnaMimoConfiguration configuration;
         configuration.effectiveSinrModel = SionnaMimoEffectiveSinrModel::EESM;
         configuration.mode = SionnaMimoMode::MU_MIMO;
-        configuration.txArray.numColumns = 2;
-        configuration.numTxAntennas = 2;
-        configuration.rxArray.numColumns = 1;
-        configuration.numRxAntennas = 1;
-        configuration.maxNss = 1;
+        configuration.txArray.numColumns = 2 * rx;
+        configuration.numTxAntennas = 2 * rx;
+        configuration.rxArray.numColumns = rx;
+        configuration.numRxAntennas = rx;
+        configuration.maxNss = rx;
         configuration.receiverNoiseFigureDb = 7;
         for (uint8_t mcs = 0; mcs < 12; ++mcs)
         {
@@ -865,7 +877,9 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
 
         Observation observation;
         auto apDevice = DynamicCast<WifiNetDevice>(apDevices.Get(0));
-        const auto provider = [grid, apId, staIds](Time t) { return Snapshot(t, grid, apId, staIds); };
+        const auto provider = [grid, apId, staIds, rx](Time t) {
+            return Snapshot(t, grid, apId, staIds, rx);
+        };
         auto scheduler = DynamicCast<SionnaDlMuMimoScheduler>(
             SionnaMimoHelper(configuration)
             .InstallDownlink(apDevice,
@@ -916,6 +930,15 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
         NS_TEST_ASSERT_MSG_EQ(bcc.mu, false, "a BCC group on a 484-tone RU was transmitted");
         NS_TEST_ASSERT_MSG_EQ(bcc.outcomes.count("bcc_ru_not_allowed"), 1,
                               "a BCC group on a 484-tone RU was not refused as bcc_ru_not_allowed");
+
+        // 6.9: two 2-antenna STAs on a 4-antenna AP get two streams each.
+        const auto twoRx = Run(20, false, 800, 2);
+        NS_TEST_ASSERT_MSG_EQ(twoRx.mu, true, "no HE MU PPDU with 2-antenna STAs");
+        NS_TEST_ASSERT_MSG_EQ(twoRx.tx.GetHeMuUserInfoMap().size(), 2, "MU group is not both STAs");
+        for (const auto& [staId, info] : twoRx.tx.GetHeMuUserInfoMap())
+        {
+            NS_TEST_ASSERT_MSG_EQ(+info.nss, 2, "a 2-antenna STA did not get one stream per antenna");
+        }
 
         for (uint16_t guardIntervalNs : {1600, 3200})
         {

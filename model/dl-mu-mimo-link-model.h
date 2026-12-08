@@ -49,11 +49,12 @@ class DlMuMimoPrecodingMatrix
                             const std::vector<DlMuMimoStreamMapping>& streamMappings);
 
     /**
-     * Derive ideal single-stream-per-user zero-forcing from a perfect snapshot.
+     * Derive ideal zero-forcing from a perfect snapshot, one stream per user
+     * RX antenna: the rows of all users' H_u are stacked (S = sum of N_r,u).
      *
-     * Requests must contain exactly user-local stream zero once for every
+     * Requests must contain user-local streams 0..N_r,u-1 once for every
      * snapshot user. Their input order is ignored; output columns follow the
-     * snapshot's stable ascending user-ID order.
+     * snapshot's stable ascending user-ID order, then the RX antenna.
      */
     static DlMuMimoPrecodingMatrix ZeroForcing(
         const MultiUserChannelSnapshot& snapshot,
@@ -61,7 +62,7 @@ class DlMuMimoPrecodingMatrix
         double rankTolerance = MimoSvdPrecodingOptions::DEFAULT_RANK_TOLERANCE);
 
     /**
-     * Derive explicitly regularized single-stream-per-user zero-forcing.
+     * Derive explicitly regularized zero-forcing with the streams of ZeroForcing.
      *
      * The dimensionless regularization parameter alpha is mandatory, finite,
      * and strictly positive. No implicit regularization is applied by ZF.
@@ -73,9 +74,10 @@ class DlMuMimoPrecodingMatrix
         double rankTolerance = MimoSvdPrecodingOptions::DEFAULT_RANK_TOLERANCE);
 
     /**
-     * Derive the SNR-aware MMSE precoder W~ = Hr^H (Hr Hr^H + U I)^-1 with
-     * Hr = diag(sqrt(rho_u)) H, where rho_u is each user's referenceSnrLinear
-     * as in DlMuMimoLinkModel. It is RZF on Hr with alpha = U; the stream,
+     * Derive the SNR-aware MMSE precoder W~ = Hr^H (Hr Hr^H + S I)^-1 with
+     * Hr = diag(sqrt(rho_u)) H (rho_u on every row of user u) and S streams,
+     * where rho_u is each user's referenceSnrLinear as in DlMuMimoLinkModel.
+     * It is RZF on Hr with alpha = S (= U with one antenna per user); the stream,
      * rank and normalization rules are those of ZeroForcing.
      */
     static DlMuMimoPrecodingMatrix Mmse(

@@ -928,6 +928,19 @@ SionnaSpectrumPropagationLossModel::DoCalcRxPowerSpectralDensity(Ptr<const Spect
         wifiParams->ppdu->GetTxVector().GetMode().GetModulationClass() ==
             WIFI_MOD_CLASS_HE;
 
+    // A multi-antenna STA sends open loop: stream s on its port s, unused ports silent.
+    if (isHeSu && reciprocalUplink &&
+        wifiParams->ppdu->GetTxVector().GetNss() < channel.GetNumTxAntennas())
+    {
+        const uint32_t nss = wifiParams->ppdu->GetTxVector().GetNss();
+        MimoChannelMatrix used(channel.GetNumSubcarriers(), channel.GetNumRxAntennas(), nss);
+        for (uint32_t sc = 0; sc < channel.GetNumSubcarriers(); ++sc)
+            for (uint32_t rx = 0; rx < channel.GetNumRxAntennas(); ++rx)
+                for (uint32_t tx = 0; tx < nss; ++tx)
+                    used.Set(sc, rx, tx, channel.Get(sc, rx, tx));
+        channel = std::move(used);
+    }
+
     if (isHeSu && !overheardUplink)
     {
         NS_ABORT_MSG_IF(GetEffectiveSinrModel() == SionnaMimoEffectiveSinrModel::EESM &&
@@ -1224,7 +1237,9 @@ SionnaSpectrumPropagationLossModel::DoCalcRxPowerSpectralDensity(Ptr<const Spect
                                             receivedPowerW,
                                             txVector,
                                             psdu->GetSize(),
-                                            txPhy->GetNumberOfAntennas(),
+                                            // reciprocal uplink: only the STA's used ports
+                                            reciprocalUplink ? channel.GetNumTxAntennas()
+                                                             : txPhy->GetNumberOfAntennas(),
                                             rxPhy->GetNumberOfAntennas(),
                                             txVector.GetChannelWidth() * 1e6,
                                             m_receiverNoiseFigureDb,

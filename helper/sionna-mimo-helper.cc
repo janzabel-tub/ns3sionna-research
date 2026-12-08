@@ -510,11 +510,12 @@ SionnaMimoHelper::Apply(
             orientation.rollDegrees);
     }
 
+    // MU: one stream per station antenna (maxNss = numRxAntennas) for every group member.
     const uint32_t apStreams =
         config.mode == SionnaMimoMode::MU_MIMO
             ? (config.dlMu->groupingMode == DlMuMimoGroupingMode::FIXED
                    ? config.dlMu->requestedUserIds.size()
-                   : config.dlMu->requestedGroupSize)
+                   : config.dlMu->requestedGroupSize) * config.maxNss
             : config.maxNss;
     auto configurePhy = [&config](SpectrumWifiPhyHelper& phyHelper,
                                   uint32_t numAntennas,
@@ -1068,10 +1069,20 @@ SionnaMimoHelper::Validate(const SionnaMimoConfiguration& configuration)
 
     else if (configuration.mode == SionnaMimoMode::MU_MIMO)
     {
-        if (configuration.numTxAntennas < 2 || configuration.numRxAntennas != 1 ||
-            configuration.maxNss != 1)
+        if (configuration.numTxAntennas < 2 || configuration.numRxAntennas > 4 ||
+            configuration.maxNss != configuration.numRxAntennas)
         {
-            Reject("MU-MIMO requires two to eight AP antennas, one station RX antenna, and per-user NSS one");
+            Reject("MU-MIMO requires two to eight AP antennas, one to four station RX antennas "
+                   "(802.11ax: at most 4 streams per user), and maxNss equal to numRxAntennas "
+                   "(one stream per station antenna)");
+        }
+        if (configuration.numRxAntennas > 1 &&
+            (configuration.dlMu &&
+             (configuration.dlMu->feedback == DlMuMimoFeedbackRepresentation::QUANTIZED_CHANNEL ||
+              configuration.dlMu->soundingInterval.IsStrictlyPositive())))
+        {
+            Reject("compressed MU feedback and sounding cover one station antenna (N_c = 1); "
+                   "use numRxAntennas = 1 or perfect feedback without sounding");
         }
         if (configuration.precodingMatrix || configuration.beamforming)
         {
@@ -1098,9 +1109,10 @@ SionnaMimoHelper::Validate(const SionnaMimoConfiguration& configuration)
             configuration.dlMu->groupingMode == DlMuMimoGroupingMode::FIXED
                 ? configuration.dlMu->requestedUserIds.size()
                 : configuration.dlMu->requestedGroupSize;
-        if (groupSize < 2 || groupSize > configuration.numTxAntennas)
+        if (groupSize < 2 || groupSize * configuration.numRxAntennas > configuration.numTxAntennas)
         {
-            Reject("MU-MIMO group size must be between two and the AP antenna count");
+            Reject("MU-MIMO group size must be at least two, and group size times station "
+                   "antennas (the total streams) at most the AP antenna count");
         }
     }
 

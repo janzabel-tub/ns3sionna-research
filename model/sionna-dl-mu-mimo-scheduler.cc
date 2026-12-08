@@ -626,7 +626,8 @@ SionnaDlMuMimoScheduler::MuVector(const std::vector<Candidate>& users) const
     tx.SetLdpc(UseLdpc(users));
     tx.SetBssColor(m_apMac->GetHeConfiguration()->GetBssColor());
     for (const auto& u : users)
-        tx.SetHeMuUserInfo(u.staId, {{HeRu::GetRuType(m_allowedWidth), 1, true}, u.mcs, 1});
+        tx.SetHeMuUserInfo(u.staId, {{HeRu::GetRuType(m_allowedWidth), 1, true}, u.mcs,
+                                     Station(u.userId)->GetPhy()->GetNumberOfAntennas()});
     return tx;
 }
 
@@ -694,7 +695,8 @@ SionnaDlMuMimoScheduler::GroupRates(const std::vector<Candidate>& users,
     std::vector<DlMuMimoUserSnr> snrs;
     for (const auto& u : group.users)
     {
-        mappings.push_back({u.userId, 0});
+        for (uint32_t stream = 0; stream < u.channel.GetNumRxAntennas(); ++stream)
+            mappings.push_back({u.userId, stream});
         snrs.push_back({u.userId, ReferenceSnr(u, m_ruPower), 0});
     }
     const auto& cfg = m_runtimeConfiguration;
@@ -711,7 +713,10 @@ SionnaDlMuMimoScheduler::GroupRates(const std::vector<Candidate>& users,
     for (const auto& u : group.users)
     {
         std::vector<double> tones;
-        for (auto sc : bins) tones.push_back(link.GetUserById(u.userId).GetSinrLinear(sc, 0));
+        const auto& result = link.GetUserById(u.userId);
+        for (auto sc : bins)
+            for (uint32_t stream = 0; stream < result.GetNumStreams(); ++stream)
+                tones.push_back(result.GetSinrLinear(sc, stream));
         for (uint8_t mcs = 0; mcs < 12; ++mcs)
             if (m_rateMapping->GetEffectiveSinrModel() != SionnaMimoEffectiveSinrModel::EESM ||
                 m_rateMapping->HasEesmBeta(mcs))
@@ -954,7 +959,8 @@ SionnaDlMuMimoScheduler::BuildDlMuInfo()
             mcs = suTx.GetMode().GetMcsValue();
         }
         if (status) status->eligibility = "eligible";
-        candidateInfo.txParams.m_txVector.SetHeMuUserInfo(staId, {ru, mcs, 1});
+        candidateInfo.txParams.m_txVector.SetHeMuUserInfo(
+            staId, {ru, mcs, binding.stationDevice->GetPhy()->GetNumberOfAntennas()});
         candidateInfo.psduMap.emplace(staId, Create<WifiPsdu>(mpdu, true));
         candidates.push_back({binding.userId, staId, address, mpdu, mcs});
     }
@@ -1040,7 +1046,8 @@ SionnaDlMuMimoScheduler::BuildDlMuInfo()
             return RejectGroup("selected_user_missing");
         }
         finalInfo.txParams.m_txVector.SetHeMuUserInfo(
-            candidate->staId, {ru, candidate->mcs, 1});
+            candidate->staId,
+            {ru, candidate->mcs, Station(candidate->userId)->GetPhy()->GetNumberOfAntennas()});
         selected.push_back(*candidate);
     }
     if (selected.size() < 2)
@@ -1172,7 +1179,12 @@ SionnaDlMuMimoScheduler::InstallAtTransmissionTime(WifiConstPsduMap psduMap, Wif
             }
             m_spectrumModel->SetDownlinkTransmissionSnapshot(snapshot);
             m_spectrumModel->SetPrecodingMatrix(
-                apNodeId, MimoPrecodingMatrix::MaximumRatioTransmission(csi));
+                apNodeId,
+                csi.GetNumRxAntennas() > 1
+                    ? MimoPrecodingMatrix::SingularValueDecomposition(csi, txVector.GetNss(),
+                                                                      MimoSvdPrecodingOptions{})
+                          .GetPrecodingMatrix()
+                    : MimoPrecodingMatrix::MaximumRatioTransmission(csi));
             return;
         }
         if (txVector.GetPreambleType() != WIFI_PREAMBLE_HE_MU || !m_runtime)
