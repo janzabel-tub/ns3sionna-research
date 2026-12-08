@@ -933,9 +933,15 @@ class DlMuMimoSchedulerTxVectorTest : public TestCase
 
         // 6.9: two 2-antenna STAs on a 4-antenna AP get two streams each.
         const auto twoRx = Run(20, false, 800, 2);
-        NS_TEST_ASSERT_MSG_EQ(twoRx.mu, true, "no HE MU PPDU with 2-antenna STAs");
-        NS_TEST_ASSERT_MSG_EQ(twoRx.tx.GetHeMuUserInfoMap().size(), 2, "MU group is not both STAs");
-        for (const auto& [staId, info] : twoRx.tx.GetHeMuUserInfoMap())
+        std::string twoRxOutcomes;
+        for (const auto& outcome : twoRx.outcomes)
+        {
+            twoRxOutcomes += outcome + " ";
+        }
+        NS_TEST_ASSERT_MSG_EQ(twoRx.mu, true, "no HE MU PPDU with 2-antenna STAs; outcomes: " << twoRxOutcomes);
+        NS_TEST_ASSERT_MSG_EQ((twoRx.mu ? twoRx.tx.GetHeMuUserInfoMap().size() : 0), 2,
+                              "MU group is not both STAs");
+        for (const auto& [staId, info] : twoRx.mu ? twoRx.tx.GetHeMuUserInfoMap() : WifiTxVector::HeMuUserInfoMap{})
         {
             NS_TEST_ASSERT_MSG_EQ(+info.nss, 2, "a 2-antenna STA did not get one stream per antenna");
         }
