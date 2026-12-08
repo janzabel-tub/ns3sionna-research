@@ -55,6 +55,14 @@ build_lib_example(
         LIBRARIES_TO_LINK ${libsionna} ${libwifi} ${libbuildings} ${libinternet} ${libapplications}
 )
 
+# One AP with 1--8 antennas beamforming (MRT) to one station, Munich, TCP.
+build_lib_example(
+        NAME ns3sionna-example-su-beamforming-sionna
+        SOURCE_FILES example-su-beamforming-sionna.cc
+        LIBRARIES_TO_LINK ${libsionna} ${libwifi} ${libinternet} ${libapplications}
+                          ${libmobility} ${libpropagation} ${libspectrum}
+)
+
 build_lib_example(
         NAME ns3sionna-example-sionna-spectrummodel
         SOURCE_FILES example-sionna-spectrummodel.cc
