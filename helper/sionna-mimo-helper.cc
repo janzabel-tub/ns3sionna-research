@@ -669,11 +669,12 @@ SionnaMimoHelper::InstallDownlink(
         }
         Ptr<SpectrumWifiPhy> staPhy = DynamicCast<SpectrumWifiPhy>(binding.stationDevice->GetPhy());
         if (!staPhy || !binding.stationDevice->GetMac() ||
-            staPhy->GetNumberOfAntennas() != 1 ||
-            staPhy->GetMaxSupportedRxSpatialStreams() != 1 ||
-            staPhy->GetMaxSupportedTxSpatialStreams() != 1)
+            staPhy->GetNumberOfAntennas() != m_configuration.numRxAntennas ||
+            staPhy->GetMaxSupportedRxSpatialStreams() != m_configuration.maxNss ||
+            staPhy->GetMaxSupportedTxSpatialStreams() != m_configuration.maxNss)
         {
-            Reject("downlink stations require SpectrumWifiPhy with one antenna and one stream");
+            Reject("downlink stations require SpectrumWifiPhy with numRxAntennas antennas and "
+                   "maxNss streams");
         }
     }
     if (stationBindings.size() < 2)
@@ -691,9 +692,9 @@ SionnaMimoHelper::InstallDownlink(
     uint32_t groupSize = m_configuration.dlMu->groupingMode == DlMuMimoGroupingMode::FIXED
                              ? m_configuration.dlMu->requestedUserIds.size()
                              : m_configuration.dlMu->requestedGroupSize;
-    if (groupSize < 2 || groupSize > m_configuration.numTxAntennas ||
+    if (groupSize < 2 || groupSize * m_configuration.maxNss > m_configuration.numTxAntennas ||
         groupSize > stationBindings.size() ||
-        apPhy->GetMaxSupportedTxSpatialStreams() < groupSize)
+        apPhy->GetMaxSupportedTxSpatialStreams() < groupSize * m_configuration.maxNss)
     {
         Reject("configured MU group size is incompatible with AP or station capabilities");
     }
