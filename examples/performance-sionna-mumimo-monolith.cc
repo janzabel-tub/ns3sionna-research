@@ -156,8 +156,9 @@ DownlinkTxTrace(WifiConstPsduMap psdus, WifiTxVector tx, double)
                     tx.GetChannelWidth() == g_options.channelWidthMhz,
                 "MU PPDU did not contain the configured full-band user group");
         for (const auto& [staId, info] : tx.GetHeMuUserInfoMap())
-            Require(info.nss == 1 && info.ru == HeRu::RuSpec(HeRu::GetRuType(tx.GetChannelWidth()), 1, true),
-                    "MU users must share the full-band RU with one stream each");
+            Require(info.nss == g_options.staAntennaCount &&
+                        info.ru == HeRu::RuSpec(HeRu::GetRuType(tx.GetChannelWidth()), 1, true),
+                    "MU users must share the full-band RU with one stream per STA antenna");
         ++g_muPpdus;
         ++g_muGroupSizes[psdus.size()];
     }
